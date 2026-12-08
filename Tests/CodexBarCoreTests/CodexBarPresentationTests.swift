@@ -19,8 +19,14 @@ struct CodexBarPresentationTests {
             now: snapshot.generatedAt
         )
 
-        #expect(state.title == "5h88% w54%")
+        #expect(state.title == "88% (5h) · 54% (7d)")
         #expect(state.animatesIcon == false)
+        #expect(CodexBarPresentation.compactMenuBarUsage(
+            snapshot.usage, options: .init(showWeeklyUsage: false)
+        ) == "88% (5h)")
+        #expect(CodexBarPresentation.compactMenuBarUsage(
+            snapshot.usage, options: .init(showFiveHourUsage: false)
+        ) == "54% (7d)")
     }
 
     @Test
@@ -47,7 +53,7 @@ struct CodexBarPresentationTests {
             now: snapshot.generatedAt
         )
 
-        #expect(state.title == "5h -- w --")
+        #expect(state.title == "-- (5h) · -- (7d)")
         #expect(state.animatesIcon == false)
     }
 
@@ -245,7 +251,7 @@ struct CodexBarPresentationTests {
 
         let state = CodexBarPresentation.displayState(snapshot: snapshot, now: now)
 
-        #expect(state.title == "1 unread 5h88% w54%")
+        #expect(state.title == "1 unread 88% (5h) · 54% (7d)")
         #expect(state.animatesIcon == false)
         #expect(state.statusDot == .unread)
     }

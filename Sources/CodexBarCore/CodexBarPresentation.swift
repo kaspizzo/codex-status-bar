@@ -161,22 +161,16 @@ public enum CodexBarPresentation {
         var parts: [String] = []
 
         if options.showFiveHourUsage {
-            if let primary = usage?.primary {
-                parts.append("5h\(UsageFormatter.percent(primary.leftPercent))")
-            } else {
-                parts.append("5h --")
-            }
+            let percent = usage?.primary.map { UsageFormatter.percent($0.leftPercent) } ?? "--"
+            parts.append("\(percent) (5h)")
         }
 
         if options.showWeeklyUsage {
-            if let secondary = usage?.secondary {
-                parts.append("w\(UsageFormatter.percent(secondary.leftPercent))")
-            } else {
-                parts.append("w --")
-            }
+            let percent = usage?.secondary.map { UsageFormatter.percent($0.leftPercent) } ?? "--"
+            parts.append("\(percent) (7d)")
         }
 
-        return parts.joined(separator: " ")
+        return parts.joined(separator: " · ")
     }
 
     public static func activeTitle(
