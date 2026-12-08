@@ -18,6 +18,7 @@ enum StatusIconAnimationMode: String, CaseIterable {
     case orbit
     case pulse
     case pulsingOrbit
+    case off
 
     var title: String {
         switch self {
@@ -27,22 +28,25 @@ enum StatusIconAnimationMode: String, CaseIterable {
             return "Pulse"
         case .pulsingOrbit:
             return "Pulsing Orbit"
+        case .off:
+            return "Off"
         }
     }
 
-    var frameInterval: TimeInterval {
+    var frameInterval: TimeInterval? {
         switch self {
         case .orbit, .pulsingOrbit:
             return 0.24
         case .pulse:
             return 0.32
+        case .off:
+            return nil
         }
     }
 }
 
 final class StatusIconRenderer {
     private struct RenderKey: Hashable {
-        let active: Bool
         let frame: Int
         let colorMode: StatusIconColorMode
         let animationMode: StatusIconAnimationMode
@@ -69,16 +73,14 @@ final class StatusIconRenderer {
     }
 
     func image(
-        active: Bool,
         frame: Int,
         colorMode: StatusIconColorMode,
         animationMode: StatusIconAnimationMode
     ) -> NSImage {
         let key = RenderKey(
-            active: active,
-            frame: active ? normalizedFrame(frame, animationMode: animationMode) : 0,
+            frame: normalizedFrame(frame, animationMode: animationMode),
             colorMode: colorMode,
-            animationMode: active ? animationMode : .pulse
+            animationMode: animationMode
         )
 
         if let image = cache[key] {
@@ -86,26 +88,24 @@ final class StatusIconRenderer {
         }
 
         let image: NSImage
-        if active {
-            switch animationMode {
-            case .orbit:
-                image = renderedOrbitIcon(
-                    frame: key.frame,
-                    frameCount: orbitFrameCount,
-                    scale: 1.0,
-                    colorMode: colorMode
-                )
-            case .pulse:
-                image = renderedPulseIcon(scale: frameScales[key.frame], colorMode: colorMode)
-            case .pulsingOrbit:
-                image = renderedOrbitIcon(
-                    frame: key.frame,
-                    frameCount: pulsingOrbitFrameCount,
-                    scale: frameScales[key.frame % frameScales.count],
-                    colorMode: colorMode
-                )
-            }
-        } else {
+        switch animationMode {
+        case .orbit:
+            image = renderedOrbitIcon(
+                frame: key.frame,
+                frameCount: orbitFrameCount,
+                scale: 1.0,
+                colorMode: colorMode
+            )
+        case .pulse:
+            image = renderedPulseIcon(scale: frameScales[key.frame], colorMode: colorMode)
+        case .pulsingOrbit:
+            image = renderedOrbitIcon(
+                frame: key.frame,
+                frameCount: pulsingOrbitFrameCount,
+                scale: frameScales[key.frame % frameScales.count],
+                colorMode: colorMode
+            )
+        case .off:
             image = renderedPulseIcon(scale: 1.0, colorMode: colorMode)
         }
 
@@ -121,6 +121,8 @@ final class StatusIconRenderer {
             return frame % pulsingOrbitFrameCount
         case .pulse:
             return frame % frameScales.count
+        case .off:
+            return 0
         }
     }
 

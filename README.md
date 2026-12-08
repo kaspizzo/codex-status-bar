@@ -20,6 +20,8 @@ The menu includes active and unread sessions, `APP` / `CLI` / `IDE` badges, usag
 
 **Recent** lists up to six other chats by their latest completion time. Each row shows the chat title, project, and completion time, and Desktop chats open directly in Codex. Toggle the section with **Options** → **Appearance** → **Show Recent chats**. The **Show usage resets** setting in the same menu controls the reset time rows.
 
+Select **Options** → **Appearance** → **Animation** → **Off** to keep the icon still. Codex Status Bar also follows the macOS **Reduce Motion** setting.
+
 ## Requirements
 
 - macOS 13+

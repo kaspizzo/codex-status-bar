@@ -91,6 +91,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: DefaultsKey.iconAnimationMode) }
     }
 
+    private var allowedAnimationMode: StatusIconAnimationMode {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .off : iconAnimationMode
+    }
+
     override init() {
         super.init()
 
@@ -332,9 +336,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             options: displayOptions(),
             now: Date()
         )
-        let mode = iconAnimationMode
-        updateAnimation(active: state.animatesIcon, mode: mode)
-        renderIcon(active: state.animatesIcon, mode: mode)
+        let mode = state.animatesIcon ? allowedAnimationMode : .off
+        updateAnimation(mode: mode)
+        renderIcon(mode: mode)
 
         if displayedTitle != state.title || displayedDot != state.statusDot {
             displayedTitle = state.title
@@ -343,10 +347,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func renderIcon(active: Bool, mode: StatusIconAnimationMode) {
+    private func renderIcon(mode: StatusIconAnimationMode) {
         guard let button = statusItem.button else { return }
         let image = renderer.image(
-            active: active,
             frame: animationFrame,
             colorMode: iconColorMode,
             animationMode: mode
@@ -356,24 +359,21 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func updateAnimation(active: Bool, mode: StatusIconAnimationMode) {
-        if active {
-            guard animationTimer == nil || animationTimerMode != mode else { return }
-            animationTimer?.invalidate()
-            animationTimerMode = mode
-            let timer = Timer(timeInterval: mode.frameInterval, repeats: true) { [weak self] _ in
-                self?.animationFrame += 1
-                self?.renderIcon(active: true, mode: mode)
-            }
-            timer.tolerance = 0.03
-            RunLoop.main.add(timer, forMode: .common)
-            animationTimer = timer
-        } else {
-            animationTimer?.invalidate()
-            animationTimer = nil
-            animationTimerMode = nil
-            animationFrame = 0
+    private func updateAnimation(mode: StatusIconAnimationMode) {
+        guard animationTimerMode != mode else { return }
+        animationTimer?.invalidate()
+        animationTimer = nil
+        animationTimerMode = mode
+        animationFrame = 0
+        guard let interval = mode.frameInterval else { return }
+
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            self?.animationFrame += 1
+            self?.renderIcon(mode: mode)
         }
+        timer.tolerance = 0.03
+        RunLoop.main.add(timer, forMode: .common)
+        animationTimer = timer
     }
 
     private func displayOptions() -> CodexBarDisplayOptions {
@@ -518,19 +518,23 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func sessionItems(for sections: [CodexSessionMenuSection], recent: [CodexSession]) -> [NSMenuItem] {
         sessionLayout = layout(for: sections, recent: recent)
+        let animatesActivity = allowedAnimationMode != .off
         var items = sections.isEmpty ? [disabledItem("No active or unread chats")] : []
         for section in sections {
             if let title = section.title {
                 items.append(sectionHeading(title))
             }
             for session in section.sessions {
-                items.append(sessionMenuItem(for: session, style: section.title == nil ? .flat : .grouped))
+                items.append(sessionMenuItem(for: session, style: section.title == nil ? .flat : .grouped,
+                                             animatesActivity: animatesActivity))
             }
         }
         if !recent.isEmpty {
             items.append(.separator())
             items.append(sectionHeading("Recent"))
-            items.append(contentsOf: recent.map { sessionMenuItem(for: $0, style: .recent) })
+            items.append(contentsOf: recent.map {
+                sessionMenuItem(for: $0, style: .recent, animatesActivity: animatesActivity)
+            })
         }
         return items
     }
@@ -544,13 +548,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return heading
     }
 
-    private func sessionMenuItem(for session: CodexSession, style: SessionMenuItemView.Style) -> NSMenuItem {
+    private func sessionMenuItem(
+        for session: CodexSession, style: SessionMenuItemView.Style, animatesActivity: Bool
+    ) -> NSMenuItem {
         let item = NSMenuItem()
         let view = SessionMenuItemView(
             width: MenuLayout.maxWidth,
             session: session,
             style: style,
-            now: snapshot.generatedAt
+            now: snapshot.generatedAt,
+            animatesActivity: animatesActivity
         ) { [weak self, weak item] currentSession in
             item?.menu?.cancelTracking()
             self?.openCodexThread(currentSession)
@@ -571,8 +578,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             return
         }
 
+        let animatesActivity = allowedAnimationMode != .off
         for session in sections.flatMap(\.sessions) + recent {
-            sessionRows[session.rolloutPath]?.update(session: session, now: snapshot.generatedAt)
+            sessionRows[session.rolloutPath]?.update(session: session, now: snapshot.generatedAt, animatesActivity: animatesActivity)
         }
     }
 
@@ -793,6 +801,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         iconAnimationMode = mode
         render()
+        refreshOpenSessionRows()
     }
 
     @objc private func toggleStartAtLogin() {
@@ -872,6 +881,7 @@ private final class SessionMenuItemView: NSView {
     private enum LeadingIndicator: Equatable {
         case approval
         case active
+        case staticActivity
         case unread
         case waitingForInput
         case disclosure
@@ -884,6 +894,7 @@ private final class SessionMenuItemView: NSView {
     private let width: CGFloat
     private let style: Style
     private var session: CodexSession
+    private var animatesActivity: Bool
     private var renderedIndicator: LeadingIndicator?
     private var iconConstraints: [NSLayoutConstraint] = []
     private let iconBox = NSView()
@@ -906,17 +917,18 @@ private final class SessionMenuItemView: NSView {
         }
     }
 
-    init(width: CGFloat, session: CodexSession, style: Style, now: Date, clickHandler: @escaping (CodexSession) -> Void) {
+    init(width: CGFloat, session: CodexSession, style: Style, now: Date, animatesActivity: Bool, clickHandler: @escaping (CodexSession) -> Void) {
         self.width = width
         self.style = style
         self.session = session
+        self.animatesActivity = animatesActivity
         self.badgeView = BadgeView(text: session.client?.rawValue)
         self.clickHandler = clickHandler
 
         super.init(frame: NSRect(origin: .zero, size: NSSize(width: width, height: style.rowHeight)))
 
         setupLayout()
-        update(session: session, now: now)
+        update(session: session, now: now, animatesActivity: animatesActivity)
     }
 
     @available(*, unavailable)
@@ -972,12 +984,13 @@ private final class SessionMenuItemView: NSView {
         clickHandler(session)
     }
 
-    func update(session: CodexSession, now: Date) {
-        if self.session == session, renderedIndicator != nil {
+    func update(session: CodexSession, now: Date, animatesActivity: Bool) {
+        if self.session == session, self.animatesActivity == animatesActivity, renderedIndicator != nil {
             updateElapsedTime(now: now)
             return
         }
         self.session = session
+        self.animatesActivity = animatesActivity
         if !isOpenable {
             highlighted = false
         }
@@ -1088,7 +1101,7 @@ private final class SessionMenuItemView: NSView {
                 spinner.heightAnchor.constraint(equalToConstant: 12),
             ]
 
-        case .unread, .waitingForInput:
+        case .unread, .waitingForInput, .staticActivity:
             let dotView = StatusDotView(color: indicator == .unread ? StatusDotPalette.unread : .secondaryLabelColor)
             dotView.translatesAutoresizingMaskIntoConstraints = false
             iconBox.addSubview(dotView)
@@ -1134,7 +1147,7 @@ private final class SessionMenuItemView: NSView {
         }
 
         if session.isActive {
-            return .active
+            return animatesActivity ? .active : .staticActivity
         }
 
         return isOpenable ? .disclosure : .none
