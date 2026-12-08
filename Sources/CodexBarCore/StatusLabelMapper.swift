@@ -35,7 +35,7 @@ public enum StatusLabelMapper {
             return "Reading email"
         case "_execute_sql", "_read_data_schema", "_read_data_warehouse_schema", "_query_error_tracking_issues_list":
             return "Querying data"
-        case "request_user_input":
+        case "request_user_input", "request_user_input_async":
             return "Waiting for input"
         case "multi_tool_use.parallel":
             return "Using tools"

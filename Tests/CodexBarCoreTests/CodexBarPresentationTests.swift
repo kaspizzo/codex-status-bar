@@ -407,14 +407,16 @@ struct CodexBarPresentationTests {
             session(id: "fallback", title: "another-folder", client: .cli, activeStartedAt: nil, isUnread: true),
             session(id: "unread", title: "other-worktree", client: .app, activeStartedAt: nil, isUnread: true,
                     chatTitle: "Check tests", project: project),
+            session(id: "waiting", title: "worktree", client: .app, activeStartedAt: nil, statusLabel: "Waiting for input",
+                    isUnread: false, chatTitle: "Choose an option", project: project),
             session(id: "hidden", title: "archive", client: .app, activeStartedAt: nil, isUnread: false, project: project),
         ]
         let snapshot = CodexSnapshot(activeAgents: [], sessions: sessions, usage: nil, generatedAt: now, lastError: nil)
 
-        let sections = CodexBarPresentation.sessionSections(snapshot: snapshot, limit: 6, groupByProject: true)
+        let sections = CodexBarPresentation.sessionSections(snapshot: snapshot, limit: 2, groupByProject: true)
         #expect(sections.compactMap(\.title) == ["Assigned project", "another-folder"])
-        #expect(sections.map { $0.sessions.map(\.id) } == [["active", "unread"], ["fallback"]])
-        #expect(sections.first?.sessions.map(CodexBarPresentation.chatTitle(for:)) == ["Review changes", "Check tests"])
+        #expect(sections.map { $0.sessions.map(\.id) } == [["active", "unread", "waiting"], ["fallback"]])
+        #expect(sections.first?.sessions.map(CodexBarPresentation.chatTitle(for:)) == ["Review changes", "Check tests", "Choose an option"])
         #expect(CodexBarPresentation.chatTitle(for: sessions[1]) == "Untitled chat")
 
         let flat = CodexBarPresentation.sessionSections(snapshot: snapshot, limit: 2, groupByProject: false)

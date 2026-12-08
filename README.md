@@ -15,7 +15,7 @@ No window or dock icon. No network calls.
 - **Unread sessions** - a blue-dot status for unread finished Codex sessions, and local usage indicators.
 - **Idle / done** - local usage indicators.
 
-The menu includes active and unread sessions, `APP` / `CLI` / `IDE` badges, usage reset details, and the app version. Use **Options** → **Appearance** to group chats by project or change the timer, usage, color, and animation settings. In the grouped view, project headings appear above their chats. Codex project names take priority when available, with workspace folders as a fallback.
+The menu includes active and unread sessions, `APP` / `CLI` / `IDE` badges, usage reset details, and the app version. Use **Options** → **Appearance** to group chats by project or change the timer, usage, color, and animation settings. The grouped view shows active, unread, and waiting chats beneath their project headings. Codex project names take priority when available, with workspace folders as a fallback.
 
 ## Requirements
 
@@ -84,7 +84,7 @@ If the app was removed before Start at login was turned off, remove the stale it
 
 ## How It Works
 
-Codex Status Bar resolves `CODEX_HOME`, falls back to `~/.codex`, and checks local Codex activity every half second. It reads new records as session logs grow and caches the desktop state and chat title index between changes.
+Codex Status Bar resolves `CODEX_HOME` and falls back to `~/.codex`. It checks known sessions and read receipts once a second and looks for new session logs every two seconds. It reads new records as session logs grow and caches the desktop state and chat title index between changes.
 
 Those Codex files are implementation details, not a stable public API. If Codex changes its local file format, Codex Status Bar may need an update.
 

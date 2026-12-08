@@ -250,7 +250,9 @@ public enum CodexBarPresentation {
         limit: Int,
         groupByProject: Bool
     ) -> [CodexSessionMenuSection] {
-        let sessions = visibleMenuSessions(snapshot: snapshot, limit: limit)
+        let sessions = groupByProject
+            ? snapshot.sessions.filter(\.isVisibleInSessionMenu)
+            : visibleMenuSessions(snapshot: snapshot, limit: limit)
         guard !sessions.isEmpty else { return [] }
         guard groupByProject else {
             return [CodexSessionMenuSection(id: "sessions", title: nil, sessions: sessions)]

@@ -26,7 +26,7 @@ public enum CodexSessionClient: String, Equatable, Sendable {
 
         guard !originator.isEmpty else { return nil }
 
-        if originator.contains("codex desktop") {
+        if originator.contains("codex desktop") || originator == "codex_work_desktop" {
             return .app
         }
 
@@ -136,7 +136,11 @@ public struct CodexSession: Equatable, Sendable {
     }
 
     public var isVisibleInSessionMenu: Bool {
-        isActive || isUnread
+        isActive || isUnread || isWaitingForInput
+    }
+
+    public var isWaitingForInput: Bool {
+        statusLabel.map(CodexBarPresentation.isUserInputLabel) ?? false
     }
 }
 

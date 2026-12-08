@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import CodexBarCore
 
@@ -450,6 +451,73 @@ struct CodexStateReaderTests {
 
         #expect(completedSnapshot.sessions.first?.isActive == false)
         #expect(completedSnapshot.activeAgents.isEmpty)
+    }
+
+    @Test
+    func sqliteReadReceiptsSupplyFinishedChatsWithoutRolloutsAndClearReadChats() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CodexBarReceipts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = date("2026-06-24T20:01:00.000Z")
+        try writeSession(in: root, id: "read", folderName: "workspace", timestamp: now, completed: true)
+        let state = """
+        {"local-projects":{"project":{"name":"Assigned project"}},
+         "thread-project-assignments":{"finished":{"projectKind":"local","projectId":"project"}},
+         "electron-thread-read-state-v1":{"version":1,"unreadByIdentity":{"account":{"local:host":["read"]}}}}
+        """
+        try state.write(to: root.appendingPathComponent(".codex-global-state.json"), atomically: true, encoding: .utf8)
+
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        let path = root.appendingPathComponent("state_5.sqlite").path
+        try #require(sqlite3_open(path, &db) == SQLITE_OK)
+        let sql = """
+        CREATE TABLE threads (id TEXT, archived INTEGER, name TEXT, originator TEXT, cwd TEXT,
+                              rollout_path TEXT, recency_at_ms INTEGER, project_id TEXT);
+        CREATE TABLE thread_read_receipts (thread_id TEXT, first_unread_turn TEXT);
+        CREATE TABLE projects (id TEXT, name TEXT);
+        INSERT INTO threads VALUES
+            ('finished', 0, 'Finished chat', 'codex_work_desktop', '/tmp/workspace', 'missing.jsonl', 1782331260000, NULL),
+            ('read', 0, 'Read chat', 'Codex Desktop', '/tmp/workspace', 'read.jsonl', 1782331260000, NULL),
+            ('archived', 1, 'Archived chat', 'Codex Desktop', '/tmp/workspace', 'archived.jsonl', 1782331260000, NULL);
+        INSERT INTO thread_read_receipts VALUES ('finished', 'turn-1'), ('read', NULL), ('archived', 'turn-2');
+        """
+        try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+
+        let reader = CodexStateReader(codexHome: root)
+        let snapshot = reader.loadSnapshot(now: now)
+        let visible = snapshot.sessions.filter(\.isVisibleInSessionMenu)
+        #expect(visible.map(\.id) == ["finished"])
+        #expect(visible.first?.project?.name == "Assigned project")
+        #expect(visible.first?.chatTitle == "Finished chat")
+        #expect(visible.first?.client == .app)
+        #expect(visible.first?.isUnread == true)
+
+        try #require(sqlite3_exec(db, "UPDATE thread_read_receipts SET first_unread_turn = NULL", nil, nil, nil) == SQLITE_OK)
+        let updated = reader.loadSnapshot(now: now.addingTimeInterval(1))
+        #expect(updated.sessions.filter(\.isVisibleInSessionMenu).isEmpty)
+    }
+
+    @Test
+    func discoveryIntervalStillUpdatesKnownSessionsBetweenScans() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CodexBarDiscovery-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = date("2026-06-24T20:01:00.000Z")
+        let existing = try writeSession(in: root, id: "existing", folderName: "workspace", timestamp: now, completed: false)
+        let reader = CodexStateReader(codexHome: root, sessionDiscoveryInterval: 2)
+        #expect(reader.loadSnapshot(now: now).activeAgents.map(\.id) == ["existing"])
+
+        try writeSession(in: root, id: "new", folderName: "workspace", timestamp: now, completed: false)
+        try appendLine(
+            #"{"timestamp":"2026-06-24T20:01:00.500Z","type":"event_msg","payload":{"type":"task_complete"}}"#,
+            to: existing,
+            modifiedAt: now
+        )
+        let betweenScans = reader.loadSnapshot(now: now.addingTimeInterval(0.5))
+        #expect(betweenScans.activeAgents.isEmpty)
+        #expect(betweenScans.sessions.map(\.id) == ["existing"])
+
+        let afterScan = reader.loadSnapshot(now: now.addingTimeInterval(2))
+        #expect(afterScan.activeAgents.map(\.id) == ["new"])
     }
 
     @Test

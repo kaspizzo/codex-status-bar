@@ -30,12 +30,22 @@ public final class CodexStateReader {
         }
     }
 
+    private struct SessionSelection {
+        let scannedAt: Date
+        let threadLimit: Int
+        let unreadThreadIDs: Set<String>
+        let files: [URL: Date]
+    }
+
     private let codexHome: URL
     private let parser: RolloutParser
     private let fileManager: FileManager
     private let desktopReader: CodexUnreadStateReader
+    private let receiptReader: CodexReadReceiptReader
+    private let sessionDiscoveryInterval: TimeInterval
     private var cache: [String: CachedRollout] = [:]
     private var activeRollouts: [String: ActiveRollout] = [:]
+    private var sessionSelection: SessionSelection?
 
     public var staleAfter: TimeInterval = 6 * 60 * 60
     public var missingActiveSessionGrace: TimeInterval = 5
@@ -45,13 +55,16 @@ public final class CodexStateReader {
         codexHome: URL? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         parser: RolloutParser = RolloutParser(),
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        sessionDiscoveryInterval: TimeInterval = 0
     ) {
         let resolvedHome = codexHome ?? Self.resolveCodexHome(environment: environment, fileManager: fileManager)
         self.codexHome = resolvedHome
         self.parser = parser
         self.fileManager = fileManager
         self.desktopReader = CodexUnreadStateReader(codexHome: resolvedHome, fileManager: fileManager)
+        self.receiptReader = CodexReadReceiptReader(codexHome: resolvedHome)
+        self.sessionDiscoveryInterval = sessionDiscoveryInterval
     }
 
     public static func resolveCodexHome(
@@ -71,10 +84,16 @@ public final class CodexStateReader {
 
     public func loadSnapshot(now: Date = Date()) -> CodexSnapshot {
         let desktop = desktopReader.desktopState()
+        let receipts = receiptReader.load(projects: desktop.projectsByThreadID)
+        let unreadIDs = desktop.unread.allThreadIDs()
+            .subtracting(receipts.readThreadIDs)
+            .union(receipts.unreadSessions.keys)
         return buildSnapshot(
-            from: threadRecords(unreadThreadIDs: desktop.unread.allThreadIDs(), now: now),
-            desktop: desktop,
+            from: threadRecords(unreadThreadIDs: unreadIDs, now: now),
+            projects: desktop.projectsByThreadID,
             chatTitles: desktopReader.chatTitles(),
+            unreadIDs: unreadIDs,
+            receipts: receipts,
             now: now,
             lastError: nil
         )
@@ -82,8 +101,10 @@ public final class CodexStateReader {
 
     private func buildSnapshot(
         from records: [ThreadRecord],
-        desktop: CodexUnreadStateReader.DesktopState,
+        projects: [String: CodexProject],
         chatTitles: [String: String],
+        unreadIDs: Set<String>,
+        receipts: CodexReadReceipts,
         now: Date,
         lastError: String?
     ) -> CodexSnapshot {
@@ -98,6 +119,9 @@ public final class CodexStateReader {
 
             let activeAgent = parsed.activeAgent(thread: thread, now: now, staleAfter: staleAfter)
 
+            let indexedSession = receipts.unreadSessions[thread.id] ?? receipts.unreadSessions[record.id]
+            let unread = !receipts.readThreadIDs.contains(thread.id)
+                && (unreadIDs.contains(thread.id) || !parsed.relatedSessionIDs.isDisjoint(with: unreadIDs))
             let session = CodexSession(
                 id: thread.id,
                 title: thread.title,
@@ -108,9 +132,9 @@ public final class CodexStateReader {
                 activeStartedAt: activeAgent?.startedAt,
                 lastEventAt: parsed.latestEventAt,
                 statusLabel: activeAgent?.label ?? parsed.latestStatusLabel,
-                isUnread: isUnread(threadID: thread.id, aliases: parsed.relatedSessionIDs, unreadState: desktop.unread),
-                chatTitle: chatTitles[thread.id] ?? chatTitles[record.id],
-                project: desktop.projectsByThreadID[thread.id] ?? desktop.projectsByThreadID[record.id]
+                isUnread: unread,
+                chatTitle: indexedSession?.chatTitle ?? chatTitles[thread.id] ?? chatTitles[record.id],
+                project: projects[thread.id] ?? projects[record.id] ?? indexedSession?.project
             )
             candidates.append(SnapshotCandidate(parsed: parsed, activeAgent: activeAgent, session: session))
 
@@ -150,6 +174,12 @@ public final class CodexStateReader {
             activeAgents.append(activeRollout.activeAgent)
             sessions.append(activeRollout.session)
         }
+
+        let representedIDs = candidates.reduce(into: Set(sessions.map(\.id))) { ids, candidate in
+            ids.insert(candidate.session.id)
+            ids.formUnion(candidate.parsed.relatedSessionIDs)
+        }
+        sessions.append(contentsOf: receipts.unreadSessions.values.filter { !representedIDs.contains($0.id) })
 
         activeAgents.sort {
             if $0.startedAt == $1.startedAt {
@@ -192,14 +222,6 @@ public final class CodexStateReader {
             generatedAt: now,
             lastError: lastError
         )
-    }
-
-    private func isUnread(threadID: String, aliases: Set<String>, unreadState: CodexUnreadState) -> Bool {
-        if unreadState.isUnread(threadID: threadID) {
-            return true
-        }
-
-        return aliases.contains { unreadState.isUnread(threadID: $0) }
     }
 
     private func collapseImportedAliases(_ candidates: [SnapshotCandidate]) -> [SnapshotCandidate] {
@@ -279,17 +301,7 @@ public final class CodexStateReader {
     }
 
     private func threadRecords(unreadThreadIDs: Set<String>, now: Date) -> [ThreadRecord] {
-        let files = sessionFiles()
-        var selected: [URL: Date] = [:]
-
-        for item in files.sorted(by: { $0.modifiedAt > $1.modifiedAt }).prefix(threadLimit) {
-            selected[item.url] = item.modifiedAt
-        }
-
-        for item in files where unreadThreadIDs.contains(Self.sessionID(from: item.url)) {
-            selected[item.url] = item.modifiedAt
-        }
-
+        var selected = selectedSessionFiles(unreadThreadIDs: unreadThreadIDs, now: now)
         for path in activeRollouts.keys {
             let url = URL(fileURLWithPath: path)
             if let modifiedAt = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
@@ -309,6 +321,32 @@ public final class CodexStateReader {
                     updatedAt: item.modifiedAt
                 )
             }
+    }
+
+    private func selectedSessionFiles(unreadThreadIDs: Set<String>, now: Date) -> [URL: Date] {
+        if let selection = sessionSelection,
+           now >= selection.scannedAt,
+           now.timeIntervalSince(selection.scannedAt) < sessionDiscoveryInterval,
+           selection.threadLimit == threadLimit,
+           selection.unreadThreadIDs == unreadThreadIDs {
+            return selection.files
+        }
+
+        let files = sessionFiles()
+        var selected: [URL: Date] = [:]
+        for item in files.sorted(by: { $0.modifiedAt > $1.modifiedAt }).prefix(threadLimit) {
+            selected[item.url] = item.modifiedAt
+        }
+        for item in files where unreadThreadIDs.contains(Self.sessionID(from: item.url)) {
+            selected[item.url] = item.modifiedAt
+        }
+        sessionSelection = SessionSelection(
+            scannedAt: now,
+            threadLimit: threadLimit,
+            unreadThreadIDs: unreadThreadIDs,
+            files: selected
+        )
+        return selected
     }
 
     private func sessionFiles() -> [SessionFileRecord] {

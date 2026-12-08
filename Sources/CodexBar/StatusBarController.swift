@@ -20,13 +20,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let reader = CodexStateReader()
+    private let reader = CodexStateReader(sessionDiscoveryInterval: 2)
     private let renderer = StatusIconRenderer()
     private let statusDotView = StatusDotView(color: StatusDotPalette.unread)
     private let codexConfigURL = CodexDesktopConfig.defaultConfigURL()
     private let readerQueue = DispatchQueue(label: "CodexBar.reader", qos: .utility)
     private let sessionMenuLimit = 6
-    private let pollInterval: TimeInterval = 0.5
+    private let pollInterval: TimeInterval = 1
 
     private var pollTimer: Timer?
     private var animationTimer: Timer?
@@ -496,7 +496,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func sessionItems(for sections: [CodexSessionMenuSection]) -> [NSMenuItem] {
         sessionLayout = layout(for: sections)
-        guard !sections.isEmpty else { return [disabledItem("No active or unread sessions")] }
+        guard !sections.isEmpty else { return [disabledItem("No active or unread chats")] }
 
         var items: [NSMenuItem] = []
         for section in sections {
@@ -820,6 +820,7 @@ private final class SessionMenuItemView: NSView {
         case approval
         case active
         case unread
+        case waitingForInput
         case disclosure
     }
 
@@ -918,6 +919,10 @@ private final class SessionMenuItemView: NSView {
     }
 
     func update(session: CodexSession, now: Date) {
+        if self.session == session, renderedIndicator != nil {
+            updateElapsedTime(now: now)
+            return
+        }
         self.session = session
         if !isOpenable {
             highlighted = false
@@ -1007,8 +1012,8 @@ private final class SessionMenuItemView: NSView {
                 spinner.heightAnchor.constraint(equalToConstant: 12),
             ]
 
-        case .unread:
-            let dotView = StatusDotView(color: StatusDotPalette.unread)
+        case .unread, .waitingForInput:
+            let dotView = StatusDotView(color: indicator == .unread ? StatusDotPalette.unread : .secondaryLabelColor)
             dotView.translatesAutoresizingMaskIntoConstraints = false
             iconBox.addSubview(dotView)
 
@@ -1042,12 +1047,16 @@ private final class SessionMenuItemView: NSView {
             return .approval
         }
 
-        if session.isActive {
-            return .active
-        }
-
         if session.isUnread {
             return .unread
+        }
+
+        if session.isWaitingForInput {
+            return .waitingForInput
+        }
+
+        if session.isActive {
+            return .active
         }
 
         return .disclosure
@@ -1060,7 +1069,7 @@ private final class SessionMenuItemView: NSView {
         if highlighted {
             primaryColor = .selectedMenuItemTextColor
             secondaryColor = .selectedMenuItemTextColor.withAlphaComponent(0.84)
-        } else if session.isActive || session.isUnread {
+        } else if session.isVisibleInSessionMenu {
             primaryColor = .labelColor
             secondaryColor = .secondaryLabelColor
         } else {
@@ -1075,7 +1084,9 @@ private final class SessionMenuItemView: NSView {
     }
 
     private func updateElapsedTime(now: Date) {
-        let timeText = session.activeStartedAt.map { Self.elapsedText(since: $0, now: now) } ?? ""
+        let timeText = session.isWaitingForInput
+            ? "Waiting for input"
+            : session.activeStartedAt.map { Self.elapsedText(since: $0, now: now) } ?? ""
         guard timeLabel.stringValue != timeText || timeLabel.isHidden != timeText.isEmpty else { return }
 
         timeLabel.stringValue = timeText

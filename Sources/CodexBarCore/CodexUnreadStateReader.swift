@@ -77,6 +77,16 @@ public final class CodexUnreadStateReader {
             guard let threadIDs = value as? [String] else { continue }
             threadIDsByHost[hostID] = Set(threadIDs.filter { !$0.isEmpty })
         }
+        let readState = root["electron-thread-read-state-v1"] as? [String: Any]
+        if let unreadByIdentity = readState?["unreadByIdentity"] as? [String: [String: [String]]] {
+            threadIDsByHost.removeAll()
+            for hosts in unreadByIdentity.values {
+                for (host, ids) in hosts {
+                    let hostID = host.hasPrefix("local:") ? "local" : host
+                    threadIDsByHost[hostID, default: []].formUnion(ids.filter { !$0.isEmpty })
+                }
+            }
+        }
 
         let projects = root["local-projects"] as? [String: [String: Any]] ?? [:]
         let assignments = root["thread-project-assignments"] as? [String: [String: Any]] ?? [:]
