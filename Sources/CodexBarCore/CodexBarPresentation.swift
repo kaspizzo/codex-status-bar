@@ -157,7 +157,10 @@ public enum CodexBarPresentation {
     }
 
     public static func elapsedText(since start: Date, now: Date) -> String {
-        let seconds = max(0, Int(now.timeIntervalSince(start)))
+        guard let elapsed = Int(exactly: now.timeIntervalSince(start).rounded(.towardZero)) else {
+            return "--"
+        }
+        let seconds = max(0, elapsed)
         if seconds >= 3_600 {
             let hours = seconds / 3_600
             let minutes = (seconds % 3_600) / 60

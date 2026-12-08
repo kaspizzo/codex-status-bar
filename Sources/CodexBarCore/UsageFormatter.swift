@@ -45,15 +45,16 @@ public enum UsageFormatter {
     }
 
     public static func relativeTime(from now: Date, to date: Date) -> String {
-        let seconds = Int(date.timeIntervalSince(now).rounded())
-        let absSeconds = abs(seconds)
+        guard let seconds = Int(exactly: date.timeIntervalSince(now).rounded()) else {
+            return "--"
+        }
+        let value = seconds.magnitude
 
-        if absSeconds < 5 {
+        if value < 5 {
             return "now"
         }
 
         let suffix = seconds >= 0 ? "left" : "ago"
-        let value = absSeconds
         if value < 60 {
             return "\(value)s \(suffix)"
         }
