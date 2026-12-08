@@ -4,21 +4,14 @@ import Testing
 @Suite
 struct CodexBarMenuLayoutTests {
     @Test
-    func configurationMenusKeepOptionsColorAndAnimationAtTopLevel() {
-        #expect(CodexBarMenuLayout.configurationMenuTitles == [
-            "Options",
-            "Color",
-            "Animation",
-        ])
-    }
-
-    @Test
-    func optionsMenuContainsOnlyToggles() {
-        #expect(CodexBarMenuLayout.optionToggleTitles == [
+    func appearanceIncludesAllDisplaySettings() {
+        #expect(CodexBarMenuLayout.appearanceMenuTitles == [
+            "Group chats by project",
             "Show timer",
             "Show 5-hour usage",
             "Show weekly usage",
-            "Start at login",
+            "Color",
+            "Animation",
         ])
     }
 }

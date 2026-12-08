@@ -453,6 +453,65 @@ struct CodexStateReaderTests {
     }
 
     @Test
+    func readerCompletesRecordSplitAcrossWrites() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CodexBarPartial-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = date("2026-06-24T20:01:00.000Z")
+        let rollout = try writeSession(in: root, id: "thread", folderName: "workspace", timestamp: now, completed: false)
+        let reader = CodexStateReader(codexHome: root)
+        #expect(reader.loadSnapshot(now: now).activeAgents.count == 1)
+
+        let handle = try FileHandle(forWritingTo: rollout)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(("\n" + #"{"timestamp":"2026-06-24T20:00:40.000Z","type":"event_msg","payload":{"type":"task_"#).utf8))
+        #expect(reader.loadSnapshot(now: now).activeAgents.count == 1)
+
+        try handle.write(contentsOf: Data(#"complete"}}"#.utf8))
+        #expect(reader.loadSnapshot(now: now).activeAgents.isEmpty)
+    }
+
+    @Test
+    func readerReloadsGrowingReplacementInsteadOfKeepingOldMetadata() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CodexBarReplacement-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = date("2026-06-24T20:01:00.000Z")
+        let modified = date("2026-06-24T20:00:00.000Z")
+        try writeSession(in: root, id: "thread", folderName: "old", timestamp: modified, completed: false)
+        let reader = CodexStateReader(codexHome: root)
+        #expect(reader.loadSnapshot(now: now).sessions.first?.title == "old")
+
+        try writeSession(in: root, id: "thread", folderName: "replacement", timestamp: modified, completed: true)
+        let snapshot = reader.loadSnapshot(now: now)
+        #expect(snapshot.sessions.first?.title == "replacement")
+        #expect(snapshot.activeAgents.isEmpty)
+    }
+
+    @Test
+    func readerLoadsLatestChatTitleAndAssignedProject() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CodexBarMetadata-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = date("2026-06-24T20:01:00.000Z")
+        try writeSession(in: root, id: "thread", folderName: "workspace", timestamp: now, completed: false)
+        let index = root.appendingPathComponent("session_index.jsonl")
+        try #"{"id":"thread","thread_name":"Initial title"}"#.write(to: index, atomically: true, encoding: .utf8)
+
+        let state = """
+        {"local-projects":{"project":{"name":"Assigned project"}},
+         "thread-project-assignments":{"thread":{"projectKind":"local","projectId":"project"}}}
+        """
+        try state.write(to: root.appendingPathComponent(".codex-global-state.json"), atomically: true, encoding: .utf8)
+
+        let reader = CodexStateReader(codexHome: root)
+        let original = reader.loadSnapshot(now: now)
+        #expect(original.sessions.first?.chatTitle == "Initial title")
+        #expect(original.sessions.first?.project?.name == "Assigned project")
+
+        try appendLine(#"{"id":"thread","thread_name":"Renamed chat"}"#, to: index, modifiedAt: now)
+        #expect(reader.loadSnapshot(now: now).sessions.first?.chatTitle == "Renamed chat")
+    }
+
+    @Test
     func activeSessionRemainsVisibleDuringBriefFileDisappearance() throws {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory.appendingPathComponent("CodexBarMissingActiveTests-\(UUID().uuidString)")

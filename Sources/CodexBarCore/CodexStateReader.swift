@@ -4,8 +4,13 @@ public final class CodexStateReader {
     private typealias SessionFileRecord = (url: URL, modifiedAt: Date)
 
     private struct CachedRollout {
+        let fileNumber: UInt64
+        let volumeNumber: UInt64
         let modifiedAt: Date
         let size: UInt64
+        let completeState: RolloutParser.State
+        let completeOffset: UInt64
+        let boundary: Data
         let parsed: ParsedRollout
     }
 
@@ -13,11 +18,6 @@ public final class CodexStateReader {
         let activeAgent: ActiveAgent
         let session: CodexSession
         let lastSeenAt: Date
-    }
-
-    private struct LoadedRollout {
-        let parsed: ParsedRollout
-        let isVerified: Bool
     }
 
     private struct SnapshotCandidate {
@@ -33,6 +33,7 @@ public final class CodexStateReader {
     private let codexHome: URL
     private let parser: RolloutParser
     private let fileManager: FileManager
+    private let desktopReader: CodexUnreadStateReader
     private var cache: [String: CachedRollout] = [:]
     private var activeRollouts: [String: ActiveRollout] = [:]
 
@@ -46,9 +47,11 @@ public final class CodexStateReader {
         parser: RolloutParser = RolloutParser(),
         fileManager: FileManager = .default
     ) {
-        self.codexHome = codexHome ?? Self.resolveCodexHome(environment: environment, fileManager: fileManager)
+        let resolvedHome = codexHome ?? Self.resolveCodexHome(environment: environment, fileManager: fileManager)
+        self.codexHome = resolvedHome
         self.parser = parser
         self.fileManager = fileManager
+        self.desktopReader = CodexUnreadStateReader(codexHome: resolvedHome, fileManager: fileManager)
     }
 
     public static func resolveCodexHome(
@@ -67,10 +70,11 @@ public final class CodexStateReader {
     }
 
     public func loadSnapshot(now: Date = Date()) -> CodexSnapshot {
-        let unreadState = CodexUnreadStateReader(codexHome: codexHome, fileManager: fileManager).load()
+        let desktop = desktopReader.desktopState()
         return buildSnapshot(
-            from: threadRecords(unreadThreadIDs: unreadState.allThreadIDs(), now: now),
-            unreadState: unreadState,
+            from: threadRecords(unreadThreadIDs: desktop.unread.allThreadIDs(), now: now),
+            desktop: desktop,
+            chatTitles: desktopReader.chatTitles(),
             now: now,
             lastError: nil
         )
@@ -78,7 +82,8 @@ public final class CodexStateReader {
 
     private func buildSnapshot(
         from records: [ThreadRecord],
-        unreadState: CodexUnreadState,
+        desktop: CodexUnreadStateReader.DesktopState,
+        chatTitles: [String: String],
         now: Date,
         lastError: String?
     ) -> CodexSnapshot {
@@ -87,8 +92,7 @@ public final class CodexStateReader {
         var observedPaths: Set<String> = []
 
         for record in records {
-            guard let loaded = parseCached(path: record.rolloutPath), loaded.isVerified else { continue }
-            let parsed = loaded.parsed
+            guard let parsed = parseCached(path: record.rolloutPath) else { continue }
             observedPaths.insert(record.rolloutPath)
             let thread = threadRecord(for: record, parsed: parsed)
 
@@ -104,7 +108,9 @@ public final class CodexStateReader {
                 activeStartedAt: activeAgent?.startedAt,
                 lastEventAt: parsed.latestEventAt,
                 statusLabel: activeAgent?.label ?? parsed.latestStatusLabel,
-                isUnread: isUnread(threadID: thread.id, aliases: parsed.relatedSessionIDs, unreadState: unreadState)
+                isUnread: isUnread(threadID: thread.id, aliases: parsed.relatedSessionIDs, unreadState: desktop.unread),
+                chatTitle: chatTitles[thread.id] ?? chatTitles[record.id],
+                project: desktop.projectsByThreadID[thread.id] ?? desktop.projectsByThreadID[record.id]
             )
             candidates.append(SnapshotCandidate(parsed: parsed, activeAgent: activeAgent, session: session))
 
@@ -362,28 +368,74 @@ public final class CodexStateReader {
         }
     }
 
-    private func parseCached(path: String) -> LoadedRollout? {
-        guard fileManager.fileExists(atPath: path),
-              let attributes = try? fileManager.attributesOfItem(atPath: path),
-              let modifiedAt = attributes[.modificationDate] as? Date
+    private func parseCached(path: String) -> ParsedRollout? {
+        guard let attributes = try? fileManager.attributesOfItem(atPath: path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let modifiedAt = attributes[.modificationDate] as? Date,
+              let fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value,
+              let volumeNumber = (attributes[.systemNumber] as? NSNumber)?.uint64Value,
+              let size = (attributes[.size] as? NSNumber)?.uint64Value
         else {
             return nil
         }
 
-        let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
-        if let cached = cache[path], cached.modifiedAt == modifiedAt, cached.size == size {
-            return LoadedRollout(parsed: cached.parsed, isVerified: true)
+        let previous = cache[path].flatMap { cached in
+            cached.fileNumber == fileNumber && cached.volumeNumber == volumeNumber ? cached : nil
         }
 
-        guard let contents = try? String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8) else {
-            return cache[path].map { LoadedRollout(parsed: $0.parsed, isVerified: false) }
+        if let previous, previous.modifiedAt == modifiedAt, previous.size == size {
+            return previous.parsed
         }
 
-        let parsed = parser.parse(
-            lines: contents.split(separator: "\n", omittingEmptySubsequences: false).map(String.init),
-            path: path
-        )
-        cache[path] = CachedRollout(modifiedAt: modifiedAt, size: size, parsed: parsed)
-        return LoadedRollout(parsed: parsed, isVerified: true)
+        do {
+            let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+            defer { try? handle.close() }
+
+            var completeState = RolloutParser.State()
+            var offset: UInt64 = 0
+            var boundary = Data()
+            if let previous, size > previous.size, !previous.boundary.isEmpty {
+                try handle.seek(toOffset: previous.completeOffset - UInt64(previous.boundary.count))
+                if try handle.read(upToCount: previous.boundary.count) == previous.boundary {
+                    completeState = previous.completeState
+                    offset = previous.completeOffset
+                    boundary = previous.boundary
+                }
+            }
+
+            try handle.seek(toOffset: offset)
+            guard let remaining = Int(exactly: size - offset) else { return nil }
+            let data = try handle.read(upToCount: remaining) ?? Data()
+            guard data.count == remaining, String(data: data, encoding: .utf8) != nil else { return nil }
+
+            // A final line without a newline can be shown if valid, then read again when the file grows.
+            let completeEnd = data.lastIndex(of: 0x0A).map { $0 + 1 } ?? data.startIndex
+            let completeLines = data[..<completeEnd]
+            for line in completeLines.split(separator: 0x0A) {
+                parser.append(line, to: &completeState)
+            }
+
+            var current = completeState
+            if completeEnd < data.endIndex {
+                parser.append(data[completeEnd...], to: &current)
+            }
+
+            let boundarySize = 256
+            let suffix = completeLines.suffix(boundarySize)
+            let parsed = current.parsed(path: path)
+            cache[path] = CachedRollout(
+                fileNumber: fileNumber,
+                volumeNumber: volumeNumber,
+                modifiedAt: modifiedAt,
+                size: size,
+                completeState: completeState,
+                completeOffset: offset + UInt64(completeLines.count),
+                boundary: boundary.suffix(boundarySize - suffix.count) + suffix,
+                parsed: parsed
+            )
+            return parsed
+        } catch {
+            return nil
+        }
     }
 }

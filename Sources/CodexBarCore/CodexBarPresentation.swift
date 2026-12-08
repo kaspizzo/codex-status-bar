@@ -64,6 +64,12 @@ public struct CodexSessionMenuRow: Equatable, Sendable {
     }
 }
 
+public struct CodexSessionMenuSection {
+    public let id: String
+    public let title: String?
+    public var sessions: [CodexSession]
+}
+
 public enum CodexBarPresentation {
     public static func displayState(
         snapshot: CodexSnapshot,
@@ -237,6 +243,48 @@ public enum CodexBarPresentation {
         limit: Int
     ) -> [CodexSession] {
         Array(snapshot.sessions.filter(\.isVisibleInSessionMenu).prefix(limit))
+    }
+
+    public static func sessionSections(
+        snapshot: CodexSnapshot,
+        limit: Int,
+        groupByProject: Bool
+    ) -> [CodexSessionMenuSection] {
+        let sessions = visibleMenuSessions(snapshot: snapshot, limit: limit)
+        guard !sessions.isEmpty else { return [] }
+        guard groupByProject else {
+            return [CodexSessionMenuSection(id: "sessions", title: nil, sessions: sessions)]
+        }
+
+        var sections: [CodexSessionMenuSection] = []
+        var indices: [String: Int] = [:]
+        for session in sessions {
+            let id: String
+            let title: String
+            if let project = session.project, let name = singleLine(project.name).nilIfEmpty {
+                id = "project:\(project.id)"
+                title = name
+            } else if session.cwd.hasPrefix("/") {
+                let directory = URL(fileURLWithPath: session.cwd).standardizedFileURL
+                id = "folder:\(directory.path)"
+                title = directory.lastPathComponent.nilIfEmpty ?? directory.path
+            } else {
+                id = "no-project"
+                title = "No project"
+            }
+
+            if let index = indices[id] {
+                sections[index].sessions.append(session)
+            } else {
+                indices[id] = sections.count
+                sections.append(CodexSessionMenuSection(id: id, title: title, sessions: [session]))
+            }
+        }
+        return sections
+    }
+
+    public static func chatTitle(for session: CodexSession) -> String {
+        session.chatTitle.flatMap { singleLine($0).nilIfEmpty } ?? "Untitled chat"
     }
 
     public static func sessionRows(

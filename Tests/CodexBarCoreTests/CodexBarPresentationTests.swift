@@ -397,6 +397,32 @@ struct CodexBarPresentationTests {
         #expect(CodexBarPresentation.truncate("Data:\nreally   long   failure message", limit: 18) == "Data: really lo...")
     }
 
+    @Test
+    func projectSectionsKeepVisibleChatsTogetherInActivityOrder() {
+        let now = date("2026-06-24T20:01:00.000Z")
+        let project = CodexProject(id: "project", name: "Assigned project")
+        let sessions = [
+            session(id: "active", title: "worktree", client: .app, activeStartedAt: now, isUnread: false,
+                    chatTitle: "Review changes", project: project),
+            session(id: "fallback", title: "another-folder", client: .cli, activeStartedAt: nil, isUnread: true),
+            session(id: "unread", title: "other-worktree", client: .app, activeStartedAt: nil, isUnread: true,
+                    chatTitle: "Check tests", project: project),
+            session(id: "hidden", title: "archive", client: .app, activeStartedAt: nil, isUnread: false, project: project),
+        ]
+        let snapshot = CodexSnapshot(activeAgents: [], sessions: sessions, usage: nil, generatedAt: now, lastError: nil)
+
+        let sections = CodexBarPresentation.sessionSections(snapshot: snapshot, limit: 6, groupByProject: true)
+        #expect(sections.compactMap(\.title) == ["Assigned project", "another-folder"])
+        #expect(sections.map { $0.sessions.map(\.id) } == [["active", "unread"], ["fallback"]])
+        #expect(sections.first?.sessions.map(CodexBarPresentation.chatTitle(for:)) == ["Review changes", "Check tests"])
+        #expect(CodexBarPresentation.chatTitle(for: sessions[1]) == "Untitled chat")
+
+        let flat = CodexBarPresentation.sessionSections(snapshot: snapshot, limit: 2, groupByProject: false)
+        #expect(flat.count == 1)
+        #expect(flat.first?.title == nil)
+        #expect(flat.first?.sessions.map(\.id) == ["active", "fallback"])
+    }
+
     private func usage(primaryUsed: Double, secondaryUsed: Double) -> UsageSnapshot {
         UsageSnapshot(
             primary: UsageWindow(label: "5h", usedPercent: primaryUsed, windowMinutes: 300, resetsAt: nil),
@@ -428,7 +454,9 @@ struct CodexBarPresentationTests {
         client: CodexSessionClient?,
         activeStartedAt: Date?,
         statusLabel: String? = nil,
-        isUnread: Bool
+        isUnread: Bool,
+        chatTitle: String? = nil,
+        project: CodexProject? = nil
     ) -> CodexSession {
         CodexSession(
             id: id,
@@ -440,7 +468,9 @@ struct CodexBarPresentationTests {
             activeStartedAt: activeStartedAt,
             lastEventAt: date("2026-06-24T20:01:00.000Z"),
             statusLabel: statusLabel,
-            isUnread: isUnread
+            isUnread: isUnread,
+            chatTitle: chatTitle,
+            project: project
         )
     }
 

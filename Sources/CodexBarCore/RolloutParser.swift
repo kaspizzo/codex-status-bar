@@ -18,7 +18,7 @@ public final class RolloutParser {
         return parse(lines: contents.split(separator: "\n", omittingEmptySubsequences: false).map(String.init), path: fileURL.path)
     }
 
-    public func parse(lines: [String], path: String = "") -> ParsedRollout {
+    struct State {
         var latestEventAt: Date?
         var latestTaskStartedAt: Date?
         var latestTaskCompletedAt: Date?
@@ -30,179 +30,182 @@ public final class RolloutParser {
         var forkedFromID: String?
         var hasOpenTask = false
 
-        func taskCurrentlyOpen() -> Bool {
-            hasOpenTask
+        func parsed(path: String) -> ParsedRollout {
+            return ParsedRollout(
+                path: path,
+                latestEventAt: latestEventAt,
+                latestTaskStartedAt: latestTaskStartedAt,
+                latestTaskCompletedAt: latestTaskCompletedAt,
+                latestStatusLabel: latestStatusLabel,
+                usage: latestUsage,
+                metadata: metadata,
+                relatedSessionIDs: forkedFromID == nil ? importedSessionIDs : [],
+                forkedFromID: forkedFromID,
+                hasOpenTask: hasOpenTask
+            )
+        }
+    }
+
+    public func parse(lines: [String], path: String = "") -> ParsedRollout {
+        var state = State()
+        for line in lines where !line.isEmpty {
+            append(Data(line.utf8), to: &state)
+        }
+        return state.parsed(path: path)
+    }
+
+    func append(_ line: Data, to state: inout State) {
+        guard let root = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+            return
         }
 
-        for line in lines where !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard
-                let data = line.data(using: .utf8),
-                let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else {
-                continue
-            }
-
-            let timestamp = DateParsing.parseISO8601(root["timestamp"] as? String)
-            if let timestamp, latestEventAt.map({ timestamp > $0 }) ?? true {
-                latestEventAt = timestamp
-            }
-
-            let type = root["type"] as? String
-            let payload = root["payload"] as? [String: Any] ?? [:]
-
-            if type == "session_meta" {
-                let parsedMetadata = parseSessionMetadata(from: payload, rootTimestamp: timestamp)
-                if let parsedForkedFromID = parsedMetadata.forkedFromID?.nilIfEmpty,
-                   parsedForkedFromID != parsedMetadata.id {
-                    forkedFromID = parsedForkedFromID
-                }
-
-                if metadata == nil || metadata?.id?.nilIfEmpty == nil {
-                    metadata = parsedMetadata
-                } else if let id = parsedMetadata.id?.nilIfEmpty, id != metadata?.id {
-                    importedSessionIDs.insert(id)
-                }
-            } else if type == "compacted" {
-                if taskCurrentlyOpen() {
-                    latestStatusLabel = "Compacting context"
-                }
-            } else if type == "event_msg" {
-                let payloadType = payload["type"] as? String
-                switch payloadType {
-                case "task_started":
-                    latestTaskStartedAt = Self.lifecycleDate(payload["started_at"], fallback: timestamp)
-                    hasOpenTask = true
-                    latestStatusLabel = "Thinking..."
-                    latestToolLabel = nil
-                case "task_complete":
-                    latestTaskCompletedAt = Self.lifecycleDate(payload["completed_at"], fallback: timestamp)
-                    hasOpenTask = false
-                    latestStatusLabel = nil
-                    latestToolLabel = nil
-                case "turn_aborted":
-                    latestTaskCompletedAt = Self.lifecycleDate(payload["completed_at"], fallback: timestamp)
-                    hasOpenTask = false
-                    latestStatusLabel = nil
-                    latestToolLabel = nil
-                case "token_count":
-                    if let timestamp, let usage = parseUsage(from: payload, capturedAt: timestamp) {
-                        latestUsage = usage
-                    }
-                case "agent_message":
-                    if taskCurrentlyOpen() {
-                        latestStatusLabel = "Writing update"
-                    }
-                case "context_compacted":
-                    if taskCurrentlyOpen() {
-                        latestStatusLabel = "Compacting context"
-                    }
-                case "agent_reasoning":
-                    if taskCurrentlyOpen() {
-                        latestStatusLabel = "Reasoning"
-                    }
-                case "thread_goal_updated":
-                    if taskCurrentlyOpen() {
-                        latestToolLabel = "Updating goal"
-                        latestStatusLabel = "Updating goal"
-                    }
-                case "thread_settings_applied":
-                    if taskCurrentlyOpen() {
-                        latestToolLabel = "Applying settings"
-                        latestStatusLabel = "Applying settings"
-                    }
-                case "thread_rolled_back":
-                    if taskCurrentlyOpen() {
-                        latestToolLabel = "Rolling back"
-                        latestStatusLabel = "Rolling back"
-                    }
-                case "image_generation_end":
-                    if taskCurrentlyOpen() {
-                        latestStatusLabel = StatusLabelMapper.reviewLabel(after: "Creating image")
-                    }
-                case "patch_apply_end":
-                    if taskCurrentlyOpen() {
-                        latestToolLabel = "Editing"
-                        latestStatusLabel = "Editing"
-                    }
-                case "web_search_end":
-                    if taskCurrentlyOpen() {
-                        latestStatusLabel = StatusLabelMapper.reviewLabel(after: "Searching web")
-                    }
-                case "mcp_tool_call_start", "mcp_tool_call_end":
-                    if taskCurrentlyOpen() {
-                        let invocation = payload["invocation"] as? [String: Any]
-                        let label = StatusLabelMapper.label(
-                            forMCPServer: invocation?["server"] as? String,
-                            toolName: invocation?["tool"] as? String
-                        )
-                        latestToolLabel = label
-                        latestStatusLabel = payloadType == "mcp_tool_call_start"
-                            ? label
-                            : StatusLabelMapper.reviewLabel(after: label)
-                    }
-                default:
-                    break
-                }
-            } else if type == "response_item" {
-                let payloadType = payload["type"] as? String
-                switch payloadType {
-                case "reasoning":
-                    if taskCurrentlyOpen() {
-                        latestStatusLabel = "Reasoning"
-                    }
-                case "message":
-                    if taskCurrentlyOpen() {
-                        latestStatusLabel = "Writing update"
-                    }
-                case "function_call", "custom_tool_call":
-                    if taskCurrentlyOpen() {
-                        let label = StatusLabelMapper.label(forToolName: payload["name"] as? String)
-                        latestToolLabel = label
-                        latestStatusLabel = Self.requiresApproval(arguments: payload["arguments"])
-                            ? "Waiting for approval"
-                            : label
-                    }
-                case "function_call_output", "custom_tool_call_output":
-                    if taskCurrentlyOpen() {
-                        latestStatusLabel = StatusLabelMapper.reviewLabel(after: latestToolLabel)
-                    }
-                case "image_generation_call":
-                    if taskCurrentlyOpen() {
-                        latestToolLabel = "Creating image"
-                        latestStatusLabel = "Creating image"
-                    }
-                case "web_search_call":
-                    if taskCurrentlyOpen() {
-                        latestToolLabel = "Searching web"
-                        latestStatusLabel = "Searching web"
-                    }
-                case "tool_search_call":
-                    if taskCurrentlyOpen() {
-                        latestToolLabel = "Searching tools"
-                        latestStatusLabel = "Searching tools"
-                    }
-                case "tool_search_output":
-                    if taskCurrentlyOpen() {
-                        latestStatusLabel = StatusLabelMapper.reviewLabel(after: latestToolLabel)
-                    }
-                default:
-                    break
-                }
-            }
+        let timestamp = DateParsing.parseISO8601(root["timestamp"] as? String)
+        if let timestamp, state.latestEventAt.map({ timestamp > $0 }) ?? true {
+            state.latestEventAt = timestamp
         }
 
-        return ParsedRollout(
-            path: path,
-            latestEventAt: latestEventAt,
-            latestTaskStartedAt: latestTaskStartedAt,
-            latestTaskCompletedAt: latestTaskCompletedAt,
-            latestStatusLabel: latestStatusLabel,
-            usage: latestUsage,
-            metadata: metadata,
-            relatedSessionIDs: forkedFromID == nil ? importedSessionIDs : [],
-            forkedFromID: forkedFromID,
-            hasOpenTask: hasOpenTask
-        )
+        let type = root["type"] as? String
+        let payload = root["payload"] as? [String: Any] ?? [:]
+
+        if type == "session_meta" {
+            let parsedMetadata = parseSessionMetadata(from: payload, rootTimestamp: timestamp)
+            if let parsedForkedFromID = parsedMetadata.forkedFromID?.nilIfEmpty,
+               parsedForkedFromID != parsedMetadata.id {
+                state.forkedFromID = parsedForkedFromID
+            }
+
+            if state.metadata == nil || state.metadata?.id?.nilIfEmpty == nil {
+                state.metadata = parsedMetadata
+            } else if let id = parsedMetadata.id?.nilIfEmpty, id != state.metadata?.id {
+                state.importedSessionIDs.insert(id)
+            }
+        } else if type == "compacted" {
+            if state.hasOpenTask {
+                state.latestStatusLabel = "Compacting context"
+            }
+        } else if type == "event_msg" {
+            let payloadType = payload["type"] as? String
+            switch payloadType {
+            case "task_started":
+                state.latestTaskStartedAt = Self.lifecycleDate(payload["started_at"], fallback: timestamp)
+                state.hasOpenTask = true
+                state.latestStatusLabel = "Thinking..."
+                state.latestToolLabel = nil
+            case "task_complete":
+                state.latestTaskCompletedAt = Self.lifecycleDate(payload["completed_at"], fallback: timestamp)
+                state.hasOpenTask = false
+                state.latestStatusLabel = nil
+                state.latestToolLabel = nil
+            case "turn_aborted":
+                state.latestTaskCompletedAt = Self.lifecycleDate(payload["completed_at"], fallback: timestamp)
+                state.hasOpenTask = false
+                state.latestStatusLabel = nil
+                state.latestToolLabel = nil
+            case "token_count":
+                if let timestamp, let usage = parseUsage(from: payload, capturedAt: timestamp) {
+                    state.latestUsage = usage
+                }
+            case "agent_message":
+                if state.hasOpenTask {
+                    state.latestStatusLabel = "Writing update"
+                }
+            case "context_compacted":
+                if state.hasOpenTask {
+                    state.latestStatusLabel = "Compacting context"
+                }
+            case "agent_reasoning":
+                if state.hasOpenTask {
+                    state.latestStatusLabel = "Reasoning"
+                }
+            case "thread_goal_updated":
+                if state.hasOpenTask {
+                    state.latestToolLabel = "Updating goal"
+                    state.latestStatusLabel = "Updating goal"
+                }
+            case "thread_settings_applied":
+                if state.hasOpenTask {
+                    state.latestToolLabel = "Applying settings"
+                    state.latestStatusLabel = "Applying settings"
+                }
+            case "thread_rolled_back":
+                if state.hasOpenTask {
+                    state.latestToolLabel = "Rolling back"
+                    state.latestStatusLabel = "Rolling back"
+                }
+            case "image_generation_end":
+                if state.hasOpenTask {
+                    state.latestStatusLabel = StatusLabelMapper.reviewLabel(after: "Creating image")
+                }
+            case "patch_apply_end":
+                if state.hasOpenTask {
+                    state.latestToolLabel = "Editing"
+                    state.latestStatusLabel = "Editing"
+                }
+            case "web_search_end":
+                if state.hasOpenTask {
+                    state.latestStatusLabel = StatusLabelMapper.reviewLabel(after: "Searching web")
+                }
+            case "mcp_tool_call_start", "mcp_tool_call_end":
+                if state.hasOpenTask {
+                    let invocation = payload["invocation"] as? [String: Any]
+                    let label = StatusLabelMapper.label(
+                        forMCPServer: invocation?["server"] as? String,
+                        toolName: invocation?["tool"] as? String
+                    )
+                    state.latestToolLabel = label
+                    state.latestStatusLabel = payloadType == "mcp_tool_call_start"
+                        ? label
+                        : StatusLabelMapper.reviewLabel(after: label)
+                }
+            default:
+                break
+            }
+        } else if type == "response_item" {
+            let payloadType = payload["type"] as? String
+            switch payloadType {
+            case "reasoning":
+                if state.hasOpenTask {
+                    state.latestStatusLabel = "Reasoning"
+                }
+            case "message":
+                if state.hasOpenTask {
+                    state.latestStatusLabel = "Writing update"
+                }
+            case "function_call", "custom_tool_call":
+                if state.hasOpenTask {
+                    let label = StatusLabelMapper.label(forToolName: payload["name"] as? String)
+                    state.latestToolLabel = label
+                    state.latestStatusLabel = Self.requiresApproval(arguments: payload["arguments"])
+                        ? "Waiting for approval"
+                        : label
+                }
+            case "function_call_output", "custom_tool_call_output":
+                if state.hasOpenTask {
+                    state.latestStatusLabel = StatusLabelMapper.reviewLabel(after: state.latestToolLabel)
+                }
+            case "image_generation_call":
+                if state.hasOpenTask {
+                    state.latestToolLabel = "Creating image"
+                    state.latestStatusLabel = "Creating image"
+                }
+            case "web_search_call":
+                if state.hasOpenTask {
+                    state.latestToolLabel = "Searching web"
+                    state.latestStatusLabel = "Searching web"
+                }
+            case "tool_search_call":
+                if state.hasOpenTask {
+                    state.latestToolLabel = "Searching tools"
+                    state.latestStatusLabel = "Searching tools"
+                }
+            case "tool_search_output":
+                if state.hasOpenTask {
+                    state.latestStatusLabel = StatusLabelMapper.reviewLabel(after: state.latestToolLabel)
+                }
+            default:
+                break
+            }
+        }
     }
 
     private static func lifecycleDate(_ value: Any?, fallback: Date?) -> Date? {

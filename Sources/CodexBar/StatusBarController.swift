@@ -4,6 +4,7 @@ import ServiceManagement
 
 final class StatusBarController: NSObject, NSMenuDelegate {
     private enum DefaultsKey {
+        static let groupSessionsByProject = "groupSessionsByProject"
         static let showTimer = "showTimer"
         static let showFiveHourUsage = "showFiveHourUsage"
         static let showWeeklyUsage = "showWeeklyUsage"
@@ -25,7 +26,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let codexConfigURL = CodexDesktopConfig.defaultConfigURL()
     private let readerQueue = DispatchQueue(label: "CodexBar.reader", qos: .utility)
     private let sessionMenuLimit = 6
-    private let pollInterval: TimeInterval = 0.2
+    private let pollInterval: TimeInterval = 0.5
 
     private var pollTimer: Timer?
     private var animationTimer: Timer?
@@ -33,9 +34,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private var animationFrame = 0
     private var isLoading = false
     private var isMenuOpen = false
+    private var groupsOpenMenuByProject = false
     private var snapshot = CodexSnapshot.empty()
+    private var displayedTitle: String?
+    private var displayedDot: CodexBarStatusDot?
     private var sessionRows: [String: SessionMenuItemView] = [:]
-    private var sessionRowIDs: [String] = []
+    private var sessionLayout: [[String]] = []
+
+    private var groupSessionsByProject: Bool {
+        get { UserDefaults.standard.bool(forKey: DefaultsKey.groupSessionsByProject) }
+        set { UserDefaults.standard.set(newValue, forKey: DefaultsKey.groupSessionsByProject) }
+    }
 
     private var showTimer: Bool {
         get { UserDefaults.standard.bool(forKey: DefaultsKey.showTimer, defaultValue: true) }
@@ -84,8 +93,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         loadSnapshot()
 
         let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
-            self?.tick()
+            self?.loadSnapshot()
         }
+        timer.tolerance = 0.1
         RunLoop.main.add(timer, forMode: .common)
         RunLoop.main.add(timer, forMode: .eventTracking)
         pollTimer = timer
@@ -280,16 +290,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return alert.runModal()
     }
 
-    private func tick() {
-        loadSnapshot()
-        render()
-    }
-
     private func loadSnapshot() {
         guard !isLoading else { return }
         isLoading = true
 
-        readerQueue.async { [reader] in
+        readerQueue.async { [reader, weak self] in
             let next = reader.loadSnapshot()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -308,17 +313,29 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             options: displayOptions(),
             now: Date()
         )
-        updateAnimation(active: state.animatesIcon, mode: iconAnimationMode)
+        let mode = iconAnimationMode
+        updateAnimation(active: state.animatesIcon, mode: mode)
+        renderIcon(active: state.animatesIcon, mode: mode)
 
-        let appearance = statusItem.button?.effectiveAppearance ?? NSApp.effectiveAppearance
-        statusItem.button?.image = renderer.image(
-            active: state.animatesIcon,
+        if displayedTitle != state.title || displayedDot != state.statusDot {
+            displayedTitle = state.title
+            displayedDot = state.statusDot
+            applyTitle(state.title, statusDot: state.statusDot)
+        }
+    }
+
+    private func renderIcon(active: Bool, mode: StatusIconAnimationMode) {
+        guard let button = statusItem.button else { return }
+        let image = renderer.image(
+            active: active,
             frame: animationFrame,
             colorMode: iconColorMode,
-            animationMode: iconAnimationMode,
-            appearance: appearance
+            animationMode: mode,
+            appearance: button.effectiveAppearance
         )
-        applyTitle(state.title, statusDot: state.statusDot)
+        if button.image !== image {
+            button.image = image
+        }
     }
 
     private func updateAnimation(active: Bool, mode: StatusIconAnimationMode) {
@@ -328,7 +345,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             animationTimerMode = mode
             let timer = Timer(timeInterval: mode.frameInterval, repeats: true) { [weak self] _ in
                 self?.animationFrame += 1
-                self?.render()
+                self?.renderIcon(active: true, mode: mode)
             }
             RunLoop.main.add(timer, forMode: .common)
             animationTimer = timer
@@ -421,23 +438,25 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         sessionRows.removeAll()
-        sessionRowIDs.removeAll()
+        groupsOpenMenuByProject = groupSessionsByProject
 
-        let openItem = NSMenuItem(title: "Open Codex", action: #selector(openCodex), keyEquivalent: "")
-        openItem.target = self
-        menu.addItem(openItem)
-
-        menu.addItem(.separator())
-        menu.addItem(disabledItem("Sessions"))
-        addSessionRows(to: menu)
+        let sections = currentSessionSections()
+        if groupsOpenMenuByProject {
+            sessionItems(for: sections).forEach(menu.addItem)
+            menu.addItem(.separator())
+            addOpenCodexItem(to: menu)
+        } else {
+            addOpenCodexItem(to: menu)
+            menu.addItem(.separator())
+            menu.addItem(disabledItem("Sessions"))
+            sessionItems(for: sections).forEach(menu.addItem)
+        }
 
         menu.addItem(.separator())
         addStatusRows(to: menu)
 
         menu.addItem(.separator())
         addOptionsMenu(to: menu)
-        addColorMenu(to: menu)
-        addAnimationMenu(to: menu)
 
         menu.addItem(.separator())
         menu.addItem(disabledItem(versionTitle()))
@@ -454,62 +473,83 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         isMenuOpen = false
         sessionRows.removeAll()
-        sessionRowIDs.removeAll()
+        sessionLayout.removeAll()
     }
 
-    private func addSessionRows(to menu: NSMenu) {
-        sessionRowIDs.removeAll()
-        let sessions = visibleMenuSessions()
+    private func addOpenCodexItem(to menu: NSMenu) {
+        let item = NSMenuItem(title: "Open Codex", action: #selector(openCodex), keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+    }
 
-        guard !sessions.isEmpty else {
-            menu.addItem(disabledItem("No active or unread sessions"))
-            return
+    private func currentSessionSections() -> [CodexSessionMenuSection] {
+        CodexBarPresentation.sessionSections(
+            snapshot: snapshot,
+            limit: sessionMenuLimit,
+            groupByProject: groupsOpenMenuByProject
+        )
+    }
+
+    private func layout(for sections: [CodexSessionMenuSection]) -> [[String]] {
+        sections.map { [$0.id, $0.title ?? ""] + $0.sessions.map(\.rolloutPath) }
+    }
+
+    private func sessionItems(for sections: [CodexSessionMenuSection]) -> [NSMenuItem] {
+        sessionLayout = layout(for: sections)
+        guard !sections.isEmpty else { return [disabledItem("No active or unread sessions")] }
+
+        var items: [NSMenuItem] = []
+        for section in sections {
+            if let title = section.title {
+                let heading = disabledItem(title)
+                heading.attributedTitle = NSAttributedString(
+                    string: heading.title,
+                    attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]
+                )
+                items.append(heading)
+            }
+            for session in section.sessions {
+                items.append(sessionMenuItem(for: session, grouped: section.title != nil))
+            }
         }
-
-        for session in sessions {
-            menu.addItem(sessionMenuItem(for: session))
-        }
+        return items
     }
 
-    private func visibleMenuSessions() -> [CodexSession] {
-        CodexBarPresentation.visibleMenuSessions(snapshot: snapshot, limit: sessionMenuLimit)
-    }
-
-    private func sessionMenuItem(for session: CodexSession) -> NSMenuItem {
+    private func sessionMenuItem(for session: CodexSession, grouped: Bool) -> NSMenuItem {
         let item = NSMenuItem()
-        let view = SessionMenuItemView(width: MenuLayout.maxWidth, session: session, now: snapshot.generatedAt) { [weak self, weak item] currentSession in
+        let view = SessionMenuItemView(
+            width: MenuLayout.maxWidth,
+            session: session,
+            grouped: grouped,
+            now: snapshot.generatedAt
+        ) { [weak self, weak item] currentSession in
             item?.menu?.cancelTracking()
             self?.openCodexThread(currentSession)
         }
         item.view = view
         item.toolTip = session.statusLabel
-        sessionRows[sessionRowKey(for: session)] = view
-        sessionRowIDs.append(sessionRowKey(for: session))
+        sessionRows[session.rolloutPath] = view
         return item
     }
 
     private func refreshOpenSessionRows() {
         guard isMenuOpen, let menu = statusItem.menu else { return }
 
-        let sessions = visibleMenuSessions()
-        let nextIDs = sessions.map(sessionRowKey)
-
-        guard nextIDs == sessionRowIDs else {
-            replaceSessionRows(in: menu, with: sessions)
+        let sections = currentSessionSections()
+        guard layout(for: sections) == sessionLayout else {
+            replaceSessionRows(in: menu, with: sections)
             return
         }
 
-        for session in sessions {
-            sessionRows[sessionRowKey(for: session)]?.update(session: session, now: snapshot.generatedAt)
+        for section in sections {
+            for session in section.sessions {
+                sessionRows[session.rolloutPath]?.update(session: session, now: snapshot.generatedAt)
+            }
         }
     }
 
-    private func sessionRowKey(for session: CodexSession) -> String {
-        session.rolloutPath
-    }
-
-    private func replaceSessionRows(in menu: NSMenu, with sessions: [CodexSession]) {
-        let startIndex = 3
+    private func replaceSessionRows(in menu: NSMenu, with sections: [CodexSessionMenuSection]) {
+        let startIndex = groupsOpenMenuByProject ? 0 : 3
         guard menu.numberOfItems >= startIndex else { return }
 
         var endIndex = startIndex
@@ -525,15 +565,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
 
         sessionRows.removeAll()
-        sessionRowIDs.removeAll()
-
-        if sessions.isEmpty {
-            menu.insertItem(disabledItem("No active or unread sessions"), at: startIndex)
-            return
-        }
-
-        for (offset, session) in sessions.enumerated() {
-            menu.insertItem(sessionMenuItem(for: session), at: startIndex + offset)
+        for (offset, item) in sessionItems(for: sections).enumerated() {
+            menu.insertItem(item, at: startIndex + offset)
         }
     }
 
@@ -541,20 +574,33 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let item = NSMenuItem(title: CodexBarMenuLayout.optionsTitle, action: nil, keyEquivalent: "")
         let submenu = NSMenu()
 
+        let appearance = NSMenuItem(title: CodexBarMenuLayout.appearanceTitle, action: nil, keyEquivalent: "")
+        let appearanceMenu = NSMenu()
+        appearance.submenu = appearanceMenu
+        submenu.addItem(appearance)
+
+        let projectItem = NSMenuItem(title: CodexBarMenuLayout.groupByProjectTitle, action: #selector(toggleProjectGrouping), keyEquivalent: "")
+        projectItem.target = self
+        projectItem.state = groupSessionsByProject ? .on : .off
+        appearanceMenu.addItem(projectItem)
+
         let timerItem = NSMenuItem(title: CodexBarMenuLayout.showTimerTitle, action: #selector(toggleTimer), keyEquivalent: "")
         timerItem.target = self
         timerItem.state = showTimer ? .on : .off
-        submenu.addItem(timerItem)
+        appearanceMenu.addItem(timerItem)
 
         let fiveHourItem = NSMenuItem(title: CodexBarMenuLayout.showFiveHourUsageTitle, action: #selector(toggleFiveHourUsage), keyEquivalent: "")
         fiveHourItem.target = self
         fiveHourItem.state = showFiveHourUsage ? .on : .off
-        submenu.addItem(fiveHourItem)
+        appearanceMenu.addItem(fiveHourItem)
 
         let weeklyItem = NSMenuItem(title: CodexBarMenuLayout.showWeeklyUsageTitle, action: #selector(toggleWeeklyUsage), keyEquivalent: "")
         weeklyItem.target = self
         weeklyItem.state = showWeeklyUsage ? .on : .off
-        submenu.addItem(weeklyItem)
+        appearanceMenu.addItem(weeklyItem)
+        appearanceMenu.addItem(.separator())
+        addColorMenu(to: appearanceMenu)
+        addAnimationMenu(to: appearanceMenu)
 
         let startAtLoginItem = NSMenuItem(title: CodexBarMenuLayout.startAtLoginTitle, action: #selector(toggleStartAtLogin), keyEquivalent: "")
         startAtLoginItem.target = self
@@ -664,6 +710,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func toggleTimer() {
         showTimer.toggle()
         render()
+    }
+
+    @objc private func toggleProjectGrouping() {
+        groupSessionsByProject.toggle()
     }
 
     @objc private func toggleFiveHourUsage() {
@@ -778,6 +828,7 @@ private final class SessionMenuItemView: NSView {
     private static let indicatorTitleSpacing: CGFloat = 5
 
     private let width: CGFloat
+    private let grouped: Bool
     private var session: CodexSession
     private var renderedIndicator: LeadingIndicator?
     private var iconConstraints: [NSLayoutConstraint] = []
@@ -800,8 +851,9 @@ private final class SessionMenuItemView: NSView {
         }
     }
 
-    init(width: CGFloat, session: CodexSession, now: Date, clickHandler: @escaping (CodexSession) -> Void) {
+    init(width: CGFloat, session: CodexSession, grouped: Bool, now: Date, clickHandler: @escaping (CodexSession) -> Void) {
         self.width = width
+        self.grouped = grouped
         self.session = session
         self.badgeView = BadgeView(text: session.client?.rawValue)
         self.clickHandler = clickHandler
@@ -872,7 +924,10 @@ private final class SessionMenuItemView: NSView {
         }
         toolTip = session.statusLabel
 
-        titleLabel.stringValue = session.title
+        let title = grouped ? CodexBarPresentation.chatTitle(for: session) : session.title
+        if titleLabel.stringValue != title {
+            titleLabel.stringValue = title
+        }
         badgeView.update(text: session.client?.rawValue)
         updateIconIfNeeded(indicator: leadingIndicator(for: session))
         updateElapsedTime(now: now)
@@ -908,7 +963,7 @@ private final class SessionMenuItemView: NSView {
         NSLayoutConstraint.activate([
             iconBox.widthAnchor.constraint(equalToConstant: Self.iconBoxWidth),
             iconBox.heightAnchor.constraint(equalToConstant: 14),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: grouped ? 26 : 12),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])

@@ -29,8 +29,23 @@ public struct CodexUnreadState: Equatable, Sendable {
 }
 
 public final class CodexUnreadStateReader {
+    struct DesktopState {
+        let unread: CodexUnreadState
+        let projectsByThreadID: [String: CodexProject]
+
+        static let empty = DesktopState(unread: .empty, projectsByThreadID: [:])
+    }
+
+    private struct FileVersion: Equatable {
+        let modifiedAt: Date
+        let size: UInt64
+        let fileNumber: UInt64
+    }
+
     private let codexHome: URL
     private let fileManager: FileManager
+    private var desktopCache: (FileVersion, DesktopState)?
+    private var titleCache: (FileVersion, [String: String])?
 
     public init(codexHome: URL, fileManager: FileManager = .default) {
         self.codexHome = codexHome
@@ -38,22 +53,77 @@ public final class CodexUnreadStateReader {
     }
 
     public func load() -> CodexUnreadState {
+        desktopState().unread
+    }
+
+    func desktopState() -> DesktopState {
         let stateFile = codexHome.appendingPathComponent(".codex-global-state.json")
-        guard fileManager.fileExists(atPath: stateFile.path),
-              let data = try? Data(contentsOf: stateFile),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let persistedState = root["electron-persisted-atom-state"] as? [String: Any],
-              let unreadByHost = persistedState["unread-thread-ids-by-host-v1"] as? [String: Any]
-        else {
+        guard let version = version(of: stateFile) else {
+            desktopCache = nil
+            return .empty
+        }
+        if let (cachedVersion, state) = desktopCache, cachedVersion == version {
+            return state
+        }
+        guard let data = try? Data(contentsOf: stateFile),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return .empty
         }
 
+        let persistedState = root["electron-persisted-atom-state"] as? [String: Any]
+        let unreadByHost = persistedState?["unread-thread-ids-by-host-v1"] as? [String: Any] ?? [:]
         var threadIDsByHost: [String: Set<String>] = [:]
         for (hostID, value) in unreadByHost {
             guard let threadIDs = value as? [String] else { continue }
             threadIDsByHost[hostID] = Set(threadIDs.filter { !$0.isEmpty })
         }
 
-        return CodexUnreadState(threadIDsByHost: threadIDsByHost)
+        let projects = root["local-projects"] as? [String: [String: Any]] ?? [:]
+        let assignments = root["thread-project-assignments"] as? [String: [String: Any]] ?? [:]
+        var projectsByThreadID: [String: CodexProject] = [:]
+        for (threadID, assignment) in assignments {
+            guard assignment["projectKind"] as? String == "local",
+                  let id = assignment["projectId"] as? String,
+                  let name = (projects[id]?["name"] as? String)?.nilIfEmpty else { continue }
+            projectsByThreadID[threadID] = CodexProject(id: id, name: name)
+        }
+
+        let state = DesktopState(
+            unread: CodexUnreadState(threadIDsByHost: threadIDsByHost),
+            projectsByThreadID: projectsByThreadID
+        )
+        desktopCache = (version, state)
+        return state
+    }
+
+    func chatTitles() -> [String: String] {
+        let index = codexHome.appendingPathComponent("session_index.jsonl")
+        guard let version = version(of: index) else {
+            titleCache = nil
+            return [:]
+        }
+        if let (cachedVersion, titles) = titleCache, cachedVersion == version {
+            return titles
+        }
+        guard let data = try? Data(contentsOf: index) else { return [:] }
+
+        var titles: [String: String] = [:]
+        for line in data.split(separator: 0x0A) {
+            guard let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let id = entry["id"] as? String,
+                  let title = entry["thread_name"] as? String else { continue }
+            titles[id] = title.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        }
+        titleCache = (version, titles)
+        return titles
+    }
+
+    private func version(of url: URL) -> FileVersion? {
+        guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let modifiedAt = attributes[.modificationDate] as? Date,
+              let size = (attributes[.size] as? NSNumber)?.uint64Value,
+              let fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value else { return nil }
+        return FileVersion(modifiedAt: modifiedAt, size: size, fileNumber: fileNumber)
     }
 }

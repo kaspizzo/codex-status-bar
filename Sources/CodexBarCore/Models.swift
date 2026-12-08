@@ -79,9 +79,21 @@ public struct SessionMetadata: Equatable, Sendable {
     }
 }
 
+public struct CodexProject: Equatable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
 public struct CodexSession: Equatable, Sendable {
     public let id: String
     public let title: String
+    public let chatTitle: String?
+    public let project: CodexProject?
     public let rolloutPath: String
     public let cwd: String
     public let client: CodexSessionClient?
@@ -101,10 +113,14 @@ public struct CodexSession: Equatable, Sendable {
         activeStartedAt: Date?,
         lastEventAt: Date?,
         statusLabel: String?,
-        isUnread: Bool = false
+        isUnread: Bool = false,
+        chatTitle: String? = nil,
+        project: CodexProject? = nil
     ) {
         self.id = id
         self.title = title
+        self.chatTitle = chatTitle
+        self.project = project
         self.rolloutPath = rolloutPath
         self.cwd = cwd
         self.client = client

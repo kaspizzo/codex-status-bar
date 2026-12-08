@@ -15,7 +15,7 @@ No window or dock icon. No network calls.
 - **Unread sessions** - a blue-dot status for unread finished Codex sessions, and local usage indicators.
 - **Idle / done** - local usage indicators.
 
-The menu includes active and unread sessions, `APP` / `CLI` / `IDE` badges, usage reset details, an Options submenu for toggles, color and animation controls, and the app version.
+The menu includes active and unread sessions, `APP` / `CLI` / `IDE` badges, usage reset details, and the app version. Use **Options** → **Appearance** to group chats by project or change the timer, usage, color, and animation settings. In the grouped view, project headings appear above their chats. Codex project names take priority when available, with workspace folders as a fallback.
 
 ## Requirements
 
@@ -84,13 +84,13 @@ If the app was removed before Start at login was turned off, remove the stale it
 
 ## How It Works
 
-Codex Status Bar resolves `CODEX_HOME`, falls back to `~/.codex`, and polls local Codex session JSONL plus Codex's unread-thread state every 0.2 seconds. It derives status, elapsed time, tool labels, unread sessions, and usage snapshots from local files only.
+Codex Status Bar resolves `CODEX_HOME`, falls back to `~/.codex`, and checks local Codex activity every half second. It reads new records as session logs grow and caches the desktop state and chat title index between changes.
 
 Those Codex files are implementation details, not a stable public API. If Codex changes its local file format, Codex Status Bar may need an update.
 
 ## Privacy
 
-Codex Status Bar reads local Codex activity files and processes them on your Mac. It does not display prompts, responses, command output, or generated thread summaries, and it does not upload telemetry, call OpenAI APIs, install hooks, or modify session logs.
+Codex Status Bar reads local Codex activity files and processes them on your Mac. Project grouping displays project names and saved chat titles. It does not display prompts, responses, command output, or generated thread summaries, and it does not upload telemetry, call OpenAI APIs, install hooks, or modify session logs.
 
 Codex Status Bar stores local display options in macOS preferences and registers itself as a login item on first launch; you can turn Start at login off from `Options`. The only write to Codex config is user-approved: on first launch, Codex Status Bar can disable Codex Desktop's own duplicate menu bar icon by writing `[desktop] mac-menu-bar-enabled = false` to `$CODEX_HOME/config.toml`.
 
