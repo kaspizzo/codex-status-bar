@@ -327,11 +327,31 @@ struct CodexBarPresentationTests {
 
         #expect(row?.title == "codex-bar")
         #expect(row?.clientBadge == "APP")
-        #expect(row?.timeText == "1h 2m")
+        #expect(row?.timeText == "Running · 1h 2m")
         #expect(row?.statusTooltip == "Running command")
         #expect(row?.isActive == true)
         #expect(row?.isUnread == false)
         #expect(row?.threadURL?.absoluteString == "codex://threads/019f08b4-91be-7091-bdb3-c92e769787e4")
+    }
+
+    @Test
+    func sessionRowsShowActivityIndependentlyOfUnreadStatus() {
+        let now = date("2026-06-24T20:02:14.000Z")
+        let started = date("2026-06-24T20:00:00.000Z")
+        let sessions = [
+            session(id: "running", title: "Running", client: .app, activeStartedAt: started, isUnread: false),
+            session(id: "unread", title: "Unread", client: .app, activeStartedAt: nil, isUnread: true),
+            session(id: "both", title: "Both", client: .app, activeStartedAt: started, isUnread: true),
+            session(id: "input", title: "Input", client: .app, activeStartedAt: started,
+                    statusLabel: "Waiting for input", isUnread: true),
+            session(id: "approval", title: "Approval", client: .app, activeStartedAt: started,
+                    statusLabel: "Waiting for approval", isUnread: false),
+        ]
+        let snapshot = CodexSnapshot(activeAgents: [], sessions: sessions, usage: nil, generatedAt: now, lastError: nil)
+
+        let rows = CodexBarPresentation.sessionRows(snapshot: snapshot, limit: 6)
+        #expect(rows.map(\.timeText) == ["Running · 2m 14s", "", "Running · 2m 14s", "Needs input", "Needs approval"])
+        #expect(rows.map(\.isUnread) == [false, true, true, true, false])
     }
 
     @Test

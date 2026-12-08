@@ -18,6 +18,8 @@ No window or dock icon. No network calls.
 
 The menu includes active and unread sessions, `APP` / `CLI` / `IDE` badges, usage reset details, and the app version. Use **Options** → **Appearance** to group chats by project or change the timer, usage, color, and animation settings. The grouped view shows active, unread, and waiting chats beneath their project headings. Codex project names take priority when available, with workspace folders as a fallback.
 
+An unread chat has a blue dot on the left. Running chats and chats that need input or approval show their activity on the right, alongside the dot when the chat is also unread.
+
 **Recent** lists up to six other chats by their latest completion time. Each row shows the chat title, project, and completion time, and Desktop chats open directly in Codex. Toggle the section with **Options** → **Appearance** → **Show Recent chats**. The **Show usage resets** setting in the same menu controls the reset time rows.
 
 Select **Options** → **Appearance** → **Animation** → **Off** to keep the icon still. Codex Status Bar also follows the macOS **Reduce Motion** setting.

@@ -518,22 +518,20 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private func sessionItems(for sections: [CodexSessionMenuSection], recent: [CodexSession]) -> [NSMenuItem] {
         sessionLayout = layout(for: sections, recent: recent)
-        let animatesActivity = allowedAnimationMode != .off
         var items = sections.isEmpty ? [disabledItem("No active or unread chats")] : []
         for section in sections {
             if let title = section.title {
                 items.append(sectionHeading(title))
             }
             for session in section.sessions {
-                items.append(sessionMenuItem(for: session, style: section.title == nil ? .flat : .grouped,
-                                             animatesActivity: animatesActivity))
+                items.append(sessionMenuItem(for: session, style: section.title == nil ? .flat : .grouped))
             }
         }
         if !recent.isEmpty {
             items.append(.separator())
             items.append(sectionHeading("Recent"))
             items.append(contentsOf: recent.map {
-                sessionMenuItem(for: $0, style: .recent, animatesActivity: animatesActivity)
+                sessionMenuItem(for: $0, style: .recent)
             })
         }
         return items
@@ -548,16 +546,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return heading
     }
 
-    private func sessionMenuItem(
-        for session: CodexSession, style: SessionMenuItemView.Style, animatesActivity: Bool
-    ) -> NSMenuItem {
+    private func sessionMenuItem(for session: CodexSession, style: SessionMenuItemView.Style) -> NSMenuItem {
         let item = NSMenuItem()
         let view = SessionMenuItemView(
             width: MenuLayout.maxWidth,
             session: session,
             style: style,
-            now: snapshot.generatedAt,
-            animatesActivity: animatesActivity
+            now: snapshot.generatedAt
         ) { [weak self, weak item] currentSession in
             item?.menu?.cancelTracking()
             self?.openCodexThread(currentSession)
@@ -578,9 +573,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             return
         }
 
-        let animatesActivity = allowedAnimationMode != .off
         for session in sections.flatMap(\.sessions) + recent {
-            sessionRows[session.rolloutPath]?.update(session: session, now: snapshot.generatedAt, animatesActivity: animatesActivity)
+            sessionRows[session.rolloutPath]?.update(session: session, now: snapshot.generatedAt)
         }
     }
 
@@ -801,7 +795,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         iconAnimationMode = mode
         render()
-        refreshOpenSessionRows()
     }
 
     @objc private func toggleStartAtLogin() {
@@ -857,7 +850,8 @@ private extension String {
 
 private enum StatusDotPalette {
     static let approval = NSColor(calibratedRed: CGFloat(0x42) / 255, green: CGFloat(0xc6) / 255, blue: CGFloat(0x77) / 255, alpha: 1)
-    static let unread = NSColor(calibratedRed: CGFloat(0x83) / 255, green: CGFloat(0xc4) / 255, blue: CGFloat(0xff) / 255, alpha: 1)
+    // The default Codex Desktop sidebar uses its blue accent for unread chats.
+    static let unread = NSColor(srgbRed: CGFloat(0x3a) / 255, green: CGFloat(0x83) / 255, blue: CGFloat(0xf7) / 255, alpha: 1)
 
     static func color(for statusDot: CodexBarStatusDot) -> NSColor {
         switch statusDot {
@@ -878,26 +872,15 @@ private final class SessionMenuItemView: NSView {
         var rowHeight: CGFloat { self == .recent ? 38 : 24 }
     }
 
-    private enum LeadingIndicator: Equatable {
-        case approval
-        case active
-        case staticActivity
-        case unread
-        case waitingForInput
-        case disclosure
-        case none
-    }
-
     private static let iconBoxWidth: CGFloat = 10
     private static let indicatorTitleSpacing: CGFloat = 5
 
     private let width: CGFloat
     private let style: Style
     private var session: CodexSession
-    private var animatesActivity: Bool
-    private var renderedIndicator: LeadingIndicator?
-    private var iconConstraints: [NSLayoutConstraint] = []
+    private var hasRenderedSession = false
     private let iconBox = NSView()
+    private let unreadDot = StatusDotView(color: StatusDotPalette.unread)
     private let titleLabel = NSTextField(labelWithString: "")
     private let projectLabel = NSTextField(labelWithString: "")
     private let timeLabel = NSTextField(labelWithString: "")
@@ -917,18 +900,17 @@ private final class SessionMenuItemView: NSView {
         }
     }
 
-    init(width: CGFloat, session: CodexSession, style: Style, now: Date, animatesActivity: Bool, clickHandler: @escaping (CodexSession) -> Void) {
+    init(width: CGFloat, session: CodexSession, style: Style, now: Date, clickHandler: @escaping (CodexSession) -> Void) {
         self.width = width
         self.style = style
         self.session = session
-        self.animatesActivity = animatesActivity
         self.badgeView = BadgeView(text: session.client?.rawValue)
         self.clickHandler = clickHandler
 
         super.init(frame: NSRect(origin: .zero, size: NSSize(width: width, height: style.rowHeight)))
 
         setupLayout()
-        update(session: session, now: now, animatesActivity: animatesActivity)
+        update(session: session, now: now)
     }
 
     @available(*, unavailable)
@@ -984,13 +966,13 @@ private final class SessionMenuItemView: NSView {
         clickHandler(session)
     }
 
-    func update(session: CodexSession, now: Date, animatesActivity: Bool) {
-        if self.session == session, self.animatesActivity == animatesActivity, renderedIndicator != nil {
-            updateElapsedTime(now: now)
+    func update(session: CodexSession, now: Date) {
+        if self.session == session, hasRenderedSession {
+            updateTrailingText(now: now)
             return
         }
         self.session = session
-        self.animatesActivity = animatesActivity
+        hasRenderedSession = true
         if !isOpenable {
             highlighted = false
         }
@@ -1007,13 +989,32 @@ private final class SessionMenuItemView: NSView {
                 .compactMap { $0 }.joined(separator: "\n")
         }
         badgeView.update(text: session.client?.rawValue)
-        updateIconIfNeeded(indicator: leadingIndicator(for: session))
-        updateElapsedTime(now: now)
+        unreadDot.isHidden = !session.isUnread
+        chevronView.isHidden = style != .recent || !isOpenable || session.isUnread
+        updateTrailingText(now: now)
         updateColors()
     }
 
     private func setupLayout() {
         iconBox.translatesAutoresizingMaskIntoConstraints = false
+        unreadDot.translatesAutoresizingMaskIntoConstraints = false
+        unreadDot.setAccessibilityElement(true)
+        unreadDot.setAccessibilityRole(.image)
+        unreadDot.setAccessibilityLabel("Unread")
+        iconBox.addSubview(unreadDot)
+
+        if style == .recent {
+            chevronView.translatesAutoresizingMaskIntoConstraints = false
+            chevronView.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
+            chevronView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
+            iconBox.addSubview(chevronView)
+            NSLayoutConstraint.activate([
+                chevronView.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
+                chevronView.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
+                chevronView.widthAnchor.constraint(equalToConstant: 8),
+                chevronView.heightAnchor.constraint(equalToConstant: 10),
+            ])
+        }
 
         titleLabel.font = .menuFont(ofSize: 13)
         configureSingleLineLabel(titleLabel, lineBreakMode: .byTruncatingTail)
@@ -1057,100 +1058,14 @@ private final class SessionMenuItemView: NSView {
         NSLayoutConstraint.activate([
             iconBox.widthAnchor.constraint(equalToConstant: Self.iconBoxWidth),
             iconBox.heightAnchor.constraint(equalToConstant: 14),
+            unreadDot.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
+            unreadDot.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
+            unreadDot.widthAnchor.constraint(equalToConstant: 7),
+            unreadDot.heightAnchor.constraint(equalToConstant: 7),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: style == .grouped ? 26 : 12),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
-    }
-
-    private func updateIconIfNeeded(indicator: LeadingIndicator) {
-        guard renderedIndicator != indicator else { return }
-
-        NSLayoutConstraint.deactivate(iconConstraints)
-        iconConstraints.removeAll()
-        iconBox.subviews.forEach { $0.removeFromSuperview() }
-        renderedIndicator = indicator
-
-        switch indicator {
-        case .approval:
-            let dotView = StatusDotView(color: StatusDotPalette.approval)
-            dotView.translatesAutoresizingMaskIntoConstraints = false
-            iconBox.addSubview(dotView)
-
-            iconConstraints = [
-                dotView.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
-                dotView.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
-                dotView.widthAnchor.constraint(equalToConstant: 7),
-                dotView.heightAnchor.constraint(equalToConstant: 7),
-            ]
-
-        case .active:
-            let spinner = NSProgressIndicator()
-            spinner.translatesAutoresizingMaskIntoConstraints = false
-            spinner.style = .spinning
-            spinner.controlSize = .small
-            spinner.isIndeterminate = true
-            spinner.isDisplayedWhenStopped = true
-            spinner.startAnimation(nil)
-            iconBox.addSubview(spinner)
-
-            iconConstraints = [
-                spinner.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
-                spinner.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
-                spinner.widthAnchor.constraint(equalToConstant: 12),
-                spinner.heightAnchor.constraint(equalToConstant: 12),
-            ]
-
-        case .unread, .waitingForInput, .staticActivity:
-            let dotView = StatusDotView(color: indicator == .unread ? StatusDotPalette.unread : .secondaryLabelColor)
-            dotView.translatesAutoresizingMaskIntoConstraints = false
-            iconBox.addSubview(dotView)
-
-            iconConstraints = [
-                dotView.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
-                dotView.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
-                dotView.widthAnchor.constraint(equalToConstant: 7),
-                dotView.heightAnchor.constraint(equalToConstant: 7),
-            ]
-
-        case .disclosure:
-            chevronView.translatesAutoresizingMaskIntoConstraints = false
-            chevronView.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
-            chevronView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
-            iconBox.addSubview(chevronView)
-
-            iconConstraints = [
-                chevronView.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
-                chevronView.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
-                chevronView.widthAnchor.constraint(equalToConstant: 8),
-                chevronView.heightAnchor.constraint(equalToConstant: 10),
-            ]
-        case .none:
-            break
-        }
-
-        NSLayoutConstraint.activate(iconConstraints)
-    }
-
-    private func leadingIndicator(for session: CodexSession) -> LeadingIndicator {
-        if session.isUnread {
-            return .unread
-        }
-
-        if let statusLabel = session.statusLabel,
-           CodexBarPresentation.isApprovalLabel(statusLabel) {
-            return .approval
-        }
-
-        if session.isWaitingForInput {
-            return .waitingForInput
-        }
-
-        if session.isActive {
-            return animatesActivity ? .active : .staticActivity
-        }
-
-        return isOpenable ? .disclosure : .none
     }
 
     private func updateColors() {
@@ -1173,18 +1088,17 @@ private final class SessionMenuItemView: NSView {
         timeLabel.textColor = secondaryColor
         chevronView.contentTintColor = secondaryColor
         badgeView.rowHighlighted = highlighted
+        unreadDot.showsOutline = highlighted
     }
 
-    private func updateElapsedTime(now: Date) {
+    private func updateTrailingText(now: Date) {
         let timeText: String
         if style == .recent, let completedAt = session.lastCompletedAt {
             timeText = Calendar.current.isDate(completedAt, inSameDayAs: now)
                 ? completedAt.formatted(date: .omitted, time: .shortened)
                 : completedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-        } else if session.isWaitingForInput {
-            timeText = "Waiting for input"
         } else {
-            timeText = session.activeStartedAt.map { Self.elapsedText(since: $0, now: now) } ?? ""
+            timeText = CodexBarPresentation.sessionActivityText(for: session, now: now)
         }
         guard timeLabel.stringValue != timeText || timeLabel.isHidden != timeText.isEmpty else { return }
 
@@ -1192,10 +1106,6 @@ private final class SessionMenuItemView: NSView {
         timeLabel.isHidden = timeText.isEmpty
         timeLabel.invalidateIntrinsicContentSize()
         needsLayout = true
-    }
-
-    private static func elapsedText(since start: Date, now: Date) -> String {
-        CodexBarPresentation.elapsedText(since: start, now: now)
     }
 
     private func configureSingleLineLabel(_ label: NSTextField, lineBreakMode: NSLineBreakMode) {
@@ -1210,6 +1120,12 @@ private final class SessionMenuItemView: NSView {
 
 private final class StatusDotView: NSView {
     private var color: NSColor
+
+    var showsOutline = false {
+        didSet {
+            if showsOutline != oldValue { needsDisplay = true }
+        }
+    }
 
     init(color: NSColor) {
         self.color = color
@@ -1238,7 +1154,14 @@ private final class StatusDotView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         color.setFill()
-        NSBezierPath(ovalIn: bounds).fill()
+        let dot = NSBezierPath(ovalIn: bounds)
+        dot.fill()
+        if showsOutline {
+            NSColor.selectedMenuItemTextColor.setStroke()
+            let outline = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.5, dy: 0.5))
+            outline.lineWidth = 1
+            outline.stroke()
+        }
     }
 }
 

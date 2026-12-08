@@ -312,6 +312,18 @@ public enum CodexBarPresentation {
         session.chatTitle.flatMap { singleLine($0).nilIfEmpty } ?? "Untitled chat"
     }
 
+    public static func sessionActivityText(for session: CodexSession, now: Date) -> String {
+        if let status = session.statusLabel, isApprovalLabel(status) {
+            return "Needs approval"
+        }
+        if session.isWaitingForInput {
+            return "Needs input"
+        }
+        guard let start = session.activeStartedAt else { return "" }
+        let elapsed = elapsedText(since: start, now: now)
+        return elapsed == "--" ? "Running" : "Running · \(elapsed)"
+    }
+
     public static func sessionRows(
         snapshot: CodexSnapshot,
         limit: Int
@@ -321,7 +333,7 @@ public enum CodexBarPresentation {
                 id: session.id,
                 title: session.title,
                 clientBadge: session.client?.rawValue,
-                timeText: session.activeStartedAt.map { elapsedText(since: $0, now: snapshot.generatedAt) } ?? "",
+                timeText: sessionActivityText(for: session, now: snapshot.generatedAt),
                 statusTooltip: session.statusLabel,
                 isActive: session.isActive,
                 isUnread: session.isUnread,
