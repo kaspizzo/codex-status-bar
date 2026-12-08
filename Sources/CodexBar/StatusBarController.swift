@@ -991,6 +991,7 @@ private final class SessionMenuItemView: NSView {
         badgeView.update(text: session.client?.rawValue)
         unreadDot.isHidden = !session.isUnread
         chevronView.isHidden = style != .recent || !isOpenable || session.isUnread
+        iconBox.isHidden = unreadDot.isHidden && chevronView.isHidden
         updateTrailingText(now: now)
         updateColors()
     }
