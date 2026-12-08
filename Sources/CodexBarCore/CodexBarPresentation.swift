@@ -288,20 +288,7 @@ public enum CodexBarPresentation {
         var sections: [CodexSessionMenuSection] = []
         var indices: [String: Int] = [:]
         for session in sessions {
-            let id: String
-            let title: String
-            if let project = session.project, let name = singleLine(project.name).nilIfEmpty {
-                id = "project:\(project.id)"
-                title = name
-            } else if session.cwd.hasPrefix("/") {
-                let directory = URL(fileURLWithPath: session.cwd).standardizedFileURL
-                id = "folder:\(directory.path)"
-                title = directory.lastPathComponent.nilIfEmpty ?? directory.path
-            } else {
-                id = "no-project"
-                title = "No project"
-            }
-
+            let (id, title) = projectSection(for: session)
             if let index = indices[id] {
                 sections[index].sessions.append(session)
             } else {
@@ -310,6 +297,21 @@ public enum CodexBarPresentation {
             }
         }
         return sections
+    }
+
+    public static func projectName(for session: CodexSession) -> String {
+        projectSection(for: session).title
+    }
+
+    private static func projectSection(for session: CodexSession) -> (id: String, title: String) {
+        if let project = session.project, let name = singleLine(project.name).nilIfEmpty {
+            return ("project:\(project.id)", name)
+        }
+        if session.cwd.hasPrefix("/") {
+            let directory = URL(fileURLWithPath: session.cwd).standardizedFileURL
+            return ("folder:\(directory.path)", directory.lastPathComponent.nilIfEmpty ?? directory.path)
+        }
+        return ("no-project", "No project")
     }
 
     public static func chatTitle(for session: CodexSession) -> String {

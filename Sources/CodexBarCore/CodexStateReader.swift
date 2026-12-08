@@ -37,6 +37,15 @@ public final class CodexStateReader {
         let files: [URL: Date]
     }
 
+    private struct RecentChatSelection {
+        let scannedAt: Date
+        let excludedIDs: Set<String>
+        let sessions: [CodexSession]
+    }
+
+    private static let recentChatLimit = 6
+    private static let recentScanInterval: TimeInterval = 5
+
     private let codexHome: URL
     private let parser: RolloutParser
     private let fileManager: FileManager
@@ -46,6 +55,7 @@ public final class CodexStateReader {
     private var cache: [String: CachedRollout] = [:]
     private var activeRollouts: [String: ActiveRollout] = [:]
     private var sessionSelection: SessionSelection?
+    private var recentChatSelection: RecentChatSelection?
 
     public var staleAfter: TimeInterval = 6 * 60 * 60
     public var missingActiveSessionGrace: TimeInterval = 5
@@ -82,7 +92,7 @@ public final class CodexStateReader {
         return URL(fileURLWithPath: expandedPath).standardizedFileURL
     }
 
-    public func loadSnapshot(now: Date = Date()) -> CodexSnapshot {
+    public func loadSnapshot(now: Date = Date(), includeRecent: Bool = false) -> CodexSnapshot {
         let desktop = desktopReader.desktopState()
         let savedIDs = desktop.unread.allThreadIDs()
         let indexedUnread = sqlite.unreadChats(ids: savedIDs, projects: desktop.projectsByThreadID)
@@ -94,6 +104,7 @@ public final class CodexStateReader {
             unreadIDs: unreadIDs,
             usesExactUnreadIDs: desktop.usesExactUnreadIDs,
             indexedUnread: indexedUnread.sessions,
+            includeRecent: includeRecent,
             now: now,
             lastError: nil
         )
@@ -106,6 +117,7 @@ public final class CodexStateReader {
         unreadIDs: Set<String>,
         usesExactUnreadIDs: Bool,
         indexedUnread: [String: CodexSession],
+        includeRecent: Bool,
         now: Date,
         lastError: String?
     ) -> CodexSnapshot {
@@ -138,7 +150,8 @@ public final class CodexStateReader {
                 chatTitle: indexedSession?.chatTitle ?? chatTitles[thread.id] ?? chatTitles[record.id],
                 project: projects[thread.id] ?? projects[record.id] ?? indexedSession?.project,
                 isSubagent: isSubagent,
-                didCompleteLastTask: parsed.didCompleteLastTask
+                didCompleteLastTask: parsed.didCompleteLastTask,
+                lastCompletedAt: parsed.lastSuccessfulCompletionAt
             )
             candidates.append(SnapshotCandidate(parsed: parsed, activeAgent: activeAgent, session: session))
 
@@ -224,10 +237,36 @@ public final class CodexStateReader {
         return CodexSnapshot(
             activeAgents: activeAgents,
             sessions: sessions,
+            recentSessions: includeRecent ? recentChats(from: sessions, projects: projects, titles: chatTitles, now: now) : [],
             usage: latestUsage?.projected(at: now),
             generatedAt: now,
             lastError: lastError
         )
+    }
+
+    private func recentChats(
+        from sessions: [CodexSession], projects: [String: CodexProject], titles: [String: String], now: Date
+    ) -> [CodexSession] {
+        let excluded = Set(sessions.filter(\.isVisibleInSessionMenu).map(\.id))
+        let indexed: [CodexSession]
+        if let selection = recentChatSelection, selection.excludedIDs == excluded,
+           now >= selection.scannedAt, now.timeIntervalSince(selection.scannedAt) < Self.recentScanInterval {
+            indexed = selection.sessions
+        } else {
+            indexed = sqlite.recentChats(excluding: excluded, projects: projects, titles: titles, limit: Self.recentChatLimit)
+            recentChatSelection = RecentChatSelection(scannedAt: now, excludedIDs: excluded, sessions: indexed)
+        }
+
+        var candidates: [String: (session: CodexSession, completion: Date)] = [:]
+        for session in sessions + indexed where !session.isSubagent && !excluded.contains(session.id) {
+            guard let completion = session.lastCompletedAt, completion <= now, completion >= .distantPast,
+                  candidates[session.id].map({ $0.completion <= completion }) ?? true else { continue }
+            candidates[session.id] = (session, completion)
+        }
+        return candidates.values.sorted {
+            if $0.completion == $1.completion { return $0.session.id < $1.session.id }
+            return $0.completion > $1.completion
+        }.prefix(Self.recentChatLimit).map(\.session)
     }
 
     private func collapseImportedAliases(_ candidates: [SnapshotCandidate]) -> [SnapshotCandidate] {

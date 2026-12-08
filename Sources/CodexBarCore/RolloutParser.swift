@@ -30,6 +30,7 @@ public final class RolloutParser {
         var forkedFromID: String?
         var hasOpenTask = false
         var didCompleteLastTask = false
+        var lastSuccessfulCompletionAt: Date?
 
         func parsed(path: String) -> ParsedRollout {
             return ParsedRollout(
@@ -43,7 +44,8 @@ public final class RolloutParser {
                 relatedSessionIDs: forkedFromID == nil ? importedSessionIDs : [],
                 forkedFromID: forkedFromID,
                 hasOpenTask: hasOpenTask,
-                didCompleteLastTask: didCompleteLastTask
+                didCompleteLastTask: didCompleteLastTask,
+                lastSuccessfulCompletionAt: lastSuccessfulCompletionAt
             )
         }
     }
@@ -96,6 +98,7 @@ public final class RolloutParser {
                 state.latestToolLabel = nil
             case "task_complete":
                 state.latestTaskCompletedAt = Self.lifecycleDate(payload["completed_at"], fallback: timestamp)
+                state.lastSuccessfulCompletionAt = state.latestTaskCompletedAt ?? state.lastSuccessfulCompletionAt
                 state.hasOpenTask = false
                 state.didCompleteLastTask = true
                 state.latestStatusLabel = nil

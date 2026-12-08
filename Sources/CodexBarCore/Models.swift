@@ -104,6 +104,7 @@ public struct CodexSession: Equatable, Sendable {
     public let statusLabel: String?
     public let isUnread: Bool
     public let didCompleteLastTask: Bool
+    public let lastCompletedAt: Date?
 
     public init(
         id: String,
@@ -119,7 +120,8 @@ public struct CodexSession: Equatable, Sendable {
         chatTitle: String? = nil,
         project: CodexProject? = nil,
         isSubagent: Bool = false,
-        didCompleteLastTask: Bool = false
+        didCompleteLastTask: Bool = false,
+        lastCompletedAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -135,6 +137,7 @@ public struct CodexSession: Equatable, Sendable {
         self.statusLabel = statusLabel
         self.isUnread = isUnread
         self.didCompleteLastTask = didCompleteLastTask
+        self.lastCompletedAt = lastCompletedAt
     }
 
     public var isActive: Bool {
@@ -162,6 +165,7 @@ public struct ParsedRollout: Equatable, Sendable {
     public let forkedFromID: String?
     public let hasOpenTask: Bool
     public let didCompleteLastTask: Bool
+    public let lastSuccessfulCompletionAt: Date?
 
     public init(
         path: String,
@@ -174,7 +178,8 @@ public struct ParsedRollout: Equatable, Sendable {
         relatedSessionIDs: Set<String> = [],
         forkedFromID: String? = nil,
         hasOpenTask: Bool? = nil,
-        didCompleteLastTask: Bool = false
+        didCompleteLastTask: Bool = false,
+        lastSuccessfulCompletionAt: Date? = nil
     ) {
         self.path = path
         self.latestEventAt = latestEventAt
@@ -186,6 +191,7 @@ public struct ParsedRollout: Equatable, Sendable {
         self.relatedSessionIDs = relatedSessionIDs
         self.forkedFromID = forkedFromID
         self.didCompleteLastTask = didCompleteLastTask
+        self.lastSuccessfulCompletionAt = lastSuccessfulCompletionAt
         self.hasOpenTask = hasOpenTask ?? Self.inferHasOpenTask(
             started: latestTaskStartedAt,
             completed: latestTaskCompletedAt
@@ -304,6 +310,7 @@ public struct UsageWindow: Equatable, Sendable {
 public struct CodexSnapshot: Equatable, Sendable {
     public let activeAgents: [ActiveAgent]
     public let sessions: [CodexSession]
+    public let recentSessions: [CodexSession]
     public let usage: UsageSnapshot?
     public let generatedAt: Date
     public let lastError: String?
@@ -311,12 +318,14 @@ public struct CodexSnapshot: Equatable, Sendable {
     public init(
         activeAgents: [ActiveAgent],
         sessions: [CodexSession] = [],
+        recentSessions: [CodexSession] = [],
         usage: UsageSnapshot?,
         generatedAt: Date,
         lastError: String?
     ) {
         self.activeAgents = activeAgents
         self.sessions = sessions
+        self.recentSessions = recentSessions
         self.usage = usage
         self.generatedAt = generatedAt
         self.lastError = lastError

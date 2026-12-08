@@ -5,9 +5,11 @@ import ServiceManagement
 final class StatusBarController: NSObject, NSMenuDelegate {
     private enum DefaultsKey {
         static let groupSessionsByProject = "groupSessionsByProject"
+        static let showRecentChats = "showRecentChats"
         static let showTimer = "showTimer"
         static let showFiveHourUsage = "showFiveHourUsage"
         static let showWeeklyUsage = "showWeeklyUsage"
+        static let showUsageResets = "showUsageResets"
         static let iconColorMode = "iconColorMode"
         static let iconAnimationMode = "iconAnimationMode"
         static let didShowCodexAvailabilityCheck = "didShowCodexAvailabilityCheck"
@@ -26,6 +28,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let codexConfigURL = CodexDesktopConfig.defaultConfigURL()
     private let readerQueue = DispatchQueue(label: "CodexBar.reader", qos: .utility)
     private let sessionMenuLimit = 6
+    private let sessionSectionEnd = NSMenuItem.separator()
     private let pollInterval: TimeInterval = 1
 
     private var pollTimer: Timer?
@@ -46,6 +49,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         set { UserDefaults.standard.set(newValue, forKey: DefaultsKey.groupSessionsByProject) }
     }
 
+    private var showRecentChats: Bool {
+        get { UserDefaults.standard.bool(forKey: DefaultsKey.showRecentChats, defaultValue: true) }
+        set { UserDefaults.standard.set(newValue, forKey: DefaultsKey.showRecentChats) }
+    }
+
     private var showTimer: Bool {
         get { UserDefaults.standard.bool(forKey: DefaultsKey.showTimer, defaultValue: true) }
         set { UserDefaults.standard.set(newValue, forKey: DefaultsKey.showTimer) }
@@ -59,6 +67,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private var showWeeklyUsage: Bool {
         get { UserDefaults.standard.bool(forKey: DefaultsKey.showWeeklyUsage, defaultValue: true) }
         set { UserDefaults.standard.set(newValue, forKey: DefaultsKey.showWeeklyUsage) }
+    }
+
+    private var showUsageResets: Bool {
+        get { UserDefaults.standard.bool(forKey: DefaultsKey.showUsageResets, defaultValue: true) }
+        set { UserDefaults.standard.set(newValue, forKey: DefaultsKey.showUsageResets) }
     }
 
     private var iconColorMode: StatusIconColorMode {
@@ -293,9 +306,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func loadSnapshot() {
         guard !isLoading else { return }
         isLoading = true
+        let includeRecent = showRecentChats
 
         readerQueue.async { [reader, weak self] in
-            let next = reader.loadSnapshot()
+            let next = reader.loadSnapshot(includeRecent: includeRecent)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
 
@@ -440,19 +454,19 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         sessionRows.removeAll()
         groupsOpenMenuByProject = groupSessionsByProject
 
-        let sections = currentSessionSections()
         if groupsOpenMenuByProject {
-            sessionItems(for: sections).forEach(menu.addItem)
-            menu.addItem(.separator())
+            sessionItems(for: currentSessionSections(), recent: recentSessions).forEach(menu.addItem)
+            menu.addItem(sessionSectionEnd)
             addOpenCodexItem(to: menu)
+            menu.addItem(.separator())
         } else {
             addOpenCodexItem(to: menu)
             menu.addItem(.separator())
             menu.addItem(disabledItem("Sessions"))
-            sessionItems(for: sections).forEach(menu.addItem)
+            sessionItems(for: currentSessionSections(), recent: recentSessions).forEach(menu.addItem)
+            menu.addItem(sessionSectionEnd)
         }
 
-        menu.addItem(.separator())
         addStatusRows(to: menu)
 
         menu.addItem(.separator())
@@ -490,37 +504,49 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         )
     }
 
-    private func layout(for sections: [CodexSessionMenuSection]) -> [[String]] {
-        sections.map { [$0.id, $0.title ?? ""] + $0.sessions.map(\.rolloutPath) }
+    private var recentSessions: [CodexSession] {
+        showRecentChats ? snapshot.recentSessions : []
     }
 
-    private func sessionItems(for sections: [CodexSessionMenuSection]) -> [NSMenuItem] {
-        sessionLayout = layout(for: sections)
-        guard !sections.isEmpty else { return [disabledItem("No active or unread chats")] }
+    private func layout(for sections: [CodexSessionMenuSection], recent: [CodexSession]) -> [[String]] {
+        let activity = sections.map { [$0.id, $0.title ?? ""] + $0.sessions.map(\.rolloutPath) }
+        return recent.isEmpty ? activity : activity + [["recent"] + recent.map(\.rolloutPath)]
+    }
 
-        var items: [NSMenuItem] = []
+    private func sessionItems(for sections: [CodexSessionMenuSection], recent: [CodexSession]) -> [NSMenuItem] {
+        sessionLayout = layout(for: sections, recent: recent)
+        var items = sections.isEmpty ? [disabledItem("No active or unread chats")] : []
         for section in sections {
             if let title = section.title {
-                let heading = disabledItem(title)
-                heading.attributedTitle = NSAttributedString(
-                    string: heading.title,
-                    attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]
-                )
-                items.append(heading)
+                items.append(sectionHeading(title))
             }
             for session in section.sessions {
-                items.append(sessionMenuItem(for: session, grouped: section.title != nil))
+                items.append(sessionMenuItem(for: session, style: section.title == nil ? .flat : .grouped))
             }
+        }
+        if !recent.isEmpty {
+            items.append(.separator())
+            items.append(sectionHeading("Recent"))
+            items.append(contentsOf: recent.map { sessionMenuItem(for: $0, style: .recent) })
         }
         return items
     }
 
-    private func sessionMenuItem(for session: CodexSession, grouped: Bool) -> NSMenuItem {
+    private func sectionHeading(_ title: String) -> NSMenuItem {
+        let heading = disabledItem(title)
+        heading.attributedTitle = NSAttributedString(
+            string: heading.title,
+            attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]
+        )
+        return heading
+    }
+
+    private func sessionMenuItem(for session: CodexSession, style: SessionMenuItemView.Style) -> NSMenuItem {
         let item = NSMenuItem()
         let view = SessionMenuItemView(
             width: MenuLayout.maxWidth,
             session: session,
-            grouped: grouped,
+            style: style,
             now: snapshot.generatedAt
         ) { [weak self, weak item] currentSession in
             item?.menu?.cancelTracking()
@@ -536,27 +562,21 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         guard isMenuOpen, let menu = statusItem.menu else { return }
 
         let sections = currentSessionSections()
-        guard layout(for: sections) == sessionLayout else {
-            replaceSessionRows(in: menu, with: sections)
+        let recent = recentSessions
+        guard layout(for: sections, recent: recent) == sessionLayout else {
+            replaceSessionRows(in: menu, with: sections, recent: recent)
             return
         }
 
-        for section in sections {
-            for session in section.sessions {
-                sessionRows[session.rolloutPath]?.update(session: session, now: snapshot.generatedAt)
-            }
+        for session in sections.flatMap(\.sessions) + recent {
+            sessionRows[session.rolloutPath]?.update(session: session, now: snapshot.generatedAt)
         }
     }
 
-    private func replaceSessionRows(in menu: NSMenu, with sections: [CodexSessionMenuSection]) {
+    private func replaceSessionRows(in menu: NSMenu, with sections: [CodexSessionMenuSection], recent: [CodexSession]) {
         let startIndex = groupsOpenMenuByProject ? 0 : 3
-        guard menu.numberOfItems >= startIndex else { return }
-
-        var endIndex = startIndex
-        while endIndex < menu.numberOfItems,
-              menu.item(at: endIndex)?.isSeparatorItem == false {
-            endIndex += 1
-        }
+        let endIndex = menu.index(of: sessionSectionEnd)
+        guard endIndex >= startIndex else { return }
 
         if endIndex > startIndex {
             for index in stride(from: endIndex - 1, through: startIndex, by: -1) {
@@ -565,7 +585,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
 
         sessionRows.removeAll()
-        for (offset, item) in sessionItems(for: sections).enumerated() {
+        for (offset, item) in sessionItems(for: sections, recent: recent).enumerated() {
             menu.insertItem(item, at: startIndex + offset)
         }
     }
@@ -584,6 +604,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         projectItem.state = groupSessionsByProject ? .on : .off
         appearanceMenu.addItem(projectItem)
 
+        let recentItem = NSMenuItem(title: CodexBarMenuLayout.showRecentChatsTitle, action: #selector(toggleRecentChats), keyEquivalent: "")
+        recentItem.target = self
+        recentItem.state = showRecentChats ? .on : .off
+        appearanceMenu.addItem(recentItem)
+
         let timerItem = NSMenuItem(title: CodexBarMenuLayout.showTimerTitle, action: #selector(toggleTimer), keyEquivalent: "")
         timerItem.target = self
         timerItem.state = showTimer ? .on : .off
@@ -598,6 +623,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         weeklyItem.target = self
         weeklyItem.state = showWeeklyUsage ? .on : .off
         appearanceMenu.addItem(weeklyItem)
+
+        let resetItem = NSMenuItem(title: CodexBarMenuLayout.showUsageResetsTitle, action: #selector(toggleUsageResets), keyEquivalent: "")
+        resetItem.target = self
+        resetItem.state = showUsageResets ? .on : .off
+        appearanceMenu.addItem(resetItem)
+
         appearanceMenu.addItem(.separator())
         addColorMenu(to: appearanceMenu)
         addAnimationMenu(to: appearanceMenu)
@@ -644,12 +675,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func addStatusRows(to menu: NSMenu) {
-        let now = Date()
-
         menu.addItem(disabledItem(UsageFormatter.leftLine(snapshot.usage?.primary, fallbackLabel: "5h")))
         menu.addItem(disabledItem(UsageFormatter.leftLine(snapshot.usage?.secondary, fallbackLabel: "Week")))
-        menu.addItem(disabledItem(UsageFormatter.resetLine(snapshot.usage?.primary, fallbackLabel: "5h", now: now)))
-        menu.addItem(disabledItem(UsageFormatter.resetLine(snapshot.usage?.secondary, fallbackLabel: "Week", now: now)))
+        if showUsageResets {
+            let now = Date()
+            menu.addItem(disabledItem(UsageFormatter.resetLine(snapshot.usage?.primary, fallbackLabel: "5h", now: now)))
+            menu.addItem(disabledItem(UsageFormatter.resetLine(snapshot.usage?.secondary, fallbackLabel: "Week", now: now)))
+        }
 
         if let lastError = snapshot.lastError?.nilIfEmpty {
             menu.addItem(disabledItem(truncate("Data: \(lastError)", limit: 30)))
@@ -716,6 +748,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         groupSessionsByProject.toggle()
     }
 
+    @objc private func toggleRecentChats() {
+        showRecentChats.toggle()
+        refreshOpenSessionRows()
+        loadSnapshot()
+    }
+
     @objc private func toggleFiveHourUsage() {
         showFiveHourUsage.toggle()
         render()
@@ -724,6 +762,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func toggleWeeklyUsage() {
         showWeeklyUsage.toggle()
         render()
+    }
+
+    @objc private func toggleUsageResets() {
+        showUsageResets.toggle()
     }
 
     @objc private func setIconColorMode(_ sender: NSMenuItem) {
@@ -816,25 +858,34 @@ private enum StatusDotPalette {
 }
 
 private final class SessionMenuItemView: NSView {
+    enum Style {
+        case flat
+        case grouped
+        case recent
+
+        var rowHeight: CGFloat { self == .recent ? 38 : 24 }
+    }
+
     private enum LeadingIndicator: Equatable {
         case approval
         case active
         case unread
         case waitingForInput
         case disclosure
+        case none
     }
 
-    private static let rowHeight: CGFloat = 24
     private static let iconBoxWidth: CGFloat = 10
     private static let indicatorTitleSpacing: CGFloat = 5
 
     private let width: CGFloat
-    private let grouped: Bool
+    private let style: Style
     private var session: CodexSession
     private var renderedIndicator: LeadingIndicator?
     private var iconConstraints: [NSLayoutConstraint] = []
     private let iconBox = NSView()
     private let titleLabel = NSTextField(labelWithString: "")
+    private let projectLabel = NSTextField(labelWithString: "")
     private let timeLabel = NSTextField(labelWithString: "")
     private let badgeView: BadgeView
     private let chevronView = NSImageView()
@@ -852,14 +903,14 @@ private final class SessionMenuItemView: NSView {
         }
     }
 
-    init(width: CGFloat, session: CodexSession, grouped: Bool, now: Date, clickHandler: @escaping (CodexSession) -> Void) {
+    init(width: CGFloat, session: CodexSession, style: Style, now: Date, clickHandler: @escaping (CodexSession) -> Void) {
         self.width = width
-        self.grouped = grouped
+        self.style = style
         self.session = session
         self.badgeView = BadgeView(text: session.client?.rawValue)
         self.clickHandler = clickHandler
 
-        super.init(frame: NSRect(origin: .zero, size: NSSize(width: width, height: Self.rowHeight)))
+        super.init(frame: NSRect(origin: .zero, size: NSSize(width: width, height: style.rowHeight)))
 
         setupLayout()
         update(session: session, now: now)
@@ -871,11 +922,11 @@ private final class SessionMenuItemView: NSView {
     }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: width, height: Self.rowHeight)
+        NSSize(width: width, height: style.rowHeight)
     }
 
     override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(NSSize(width: min(newSize.width, width), height: Self.rowHeight))
+        super.setFrameSize(NSSize(width: min(newSize.width, width), height: style.rowHeight))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -929,9 +980,15 @@ private final class SessionMenuItemView: NSView {
         }
         toolTip = session.statusLabel
 
-        let title = grouped ? CodexBarPresentation.chatTitle(for: session) : session.title
+        let title = style == .flat ? session.title : CodexBarPresentation.chatTitle(for: session)
         if titleLabel.stringValue != title {
             titleLabel.stringValue = title
+        }
+        if style == .recent {
+            let project = CodexBarPresentation.projectName(for: session)
+            projectLabel.stringValue = project
+            toolTip = [title, project, session.lastCompletedAt?.formatted(date: .abbreviated, time: .shortened)]
+                .compactMap { $0 }.joined(separator: "\n")
         }
         badgeView.update(text: session.client?.rawValue)
         updateIconIfNeeded(indicator: leadingIndicator(for: session))
@@ -955,7 +1012,23 @@ private final class SessionMenuItemView: NSView {
         badgeView.setContentCompressionResistancePriority(.required, for: .horizontal)
         badgeView.setContentHuggingPriority(.required, for: .horizontal)
 
-        let stack = NSStackView(views: [iconBox, titleLabel, timeLabel, badgeView])
+        let textView: NSView
+        if style == .recent {
+            projectLabel.font = .menuFont(ofSize: 11)
+            configureSingleLineLabel(projectLabel, lineBreakMode: .byTruncatingTail)
+            projectLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let labels = NSStackView(views: [titleLabel, projectLabel])
+            labels.orientation = .vertical
+            labels.alignment = .leading
+            labels.spacing = 2
+            labels.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            labels.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            textView = labels
+        } else {
+            textView = titleLabel
+        }
+
+        let stack = NSStackView(views: [iconBox, textView, timeLabel, badgeView])
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.detachesHiddenViews = true
         stack.orientation = .horizontal
@@ -968,7 +1041,7 @@ private final class SessionMenuItemView: NSView {
         NSLayoutConstraint.activate([
             iconBox.widthAnchor.constraint(equalToConstant: Self.iconBoxWidth),
             iconBox.heightAnchor.constraint(equalToConstant: 14),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: grouped ? 26 : 12),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: style == .grouped ? 26 : 12),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -1036,6 +1109,8 @@ private final class SessionMenuItemView: NSView {
                 chevronView.widthAnchor.constraint(equalToConstant: 8),
                 chevronView.heightAnchor.constraint(equalToConstant: 10),
             ]
+        case .none:
+            break
         }
 
         NSLayoutConstraint.activate(iconConstraints)
@@ -1059,7 +1134,7 @@ private final class SessionMenuItemView: NSView {
             return .active
         }
 
-        return .disclosure
+        return isOpenable ? .disclosure : .none
     }
 
     private func updateColors() {
@@ -1069,7 +1144,7 @@ private final class SessionMenuItemView: NSView {
         if highlighted {
             primaryColor = .selectedMenuItemTextColor
             secondaryColor = .selectedMenuItemTextColor.withAlphaComponent(0.84)
-        } else if session.isVisibleInSessionMenu {
+        } else if style == .recent || session.isVisibleInSessionMenu {
             primaryColor = .labelColor
             secondaryColor = .secondaryLabelColor
         } else {
@@ -1078,15 +1153,23 @@ private final class SessionMenuItemView: NSView {
         }
 
         titleLabel.textColor = primaryColor
+        projectLabel.textColor = secondaryColor
         timeLabel.textColor = secondaryColor
         chevronView.contentTintColor = secondaryColor
         badgeView.rowHighlighted = highlighted
     }
 
     private func updateElapsedTime(now: Date) {
-        let timeText = session.isWaitingForInput
-            ? "Waiting for input"
-            : session.activeStartedAt.map { Self.elapsedText(since: $0, now: now) } ?? ""
+        let timeText: String
+        if style == .recent, let completedAt = session.lastCompletedAt {
+            timeText = Calendar.current.isDate(completedAt, inSameDayAs: now)
+                ? completedAt.formatted(date: .omitted, time: .shortened)
+                : completedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        } else if session.isWaitingForInput {
+            timeText = "Waiting for input"
+        } else {
+            timeText = session.activeStartedAt.map { Self.elapsedText(since: $0, now: now) } ?? ""
+        }
         guard timeLabel.stringValue != timeText || timeLabel.isHidden != timeText.isEmpty else { return }
 
         timeLabel.stringValue = timeText

@@ -454,6 +454,26 @@ struct CodexStateReaderTests {
     }
 
     @Test
+    func recentRolloutsUseCompletionTimeAndExcludeUnreadAndRunningChats() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CodexBarRecent-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let started = date("2026-06-24T20:00:00.000Z")
+        for index in 0..<9 {
+            try writeSession(in: root, id: "chat-\(index)", folderName: "workspace",
+                             timestamp: started.addingTimeInterval(Double(10 - index)),
+                             lastToolAt: started.addingTimeInterval(Double(20 + index)), completed: index != 8)
+        }
+        try writeGlobalState(in: root, unreadThreadIDs: ["chat-6"])
+        let reader = CodexStateReader(codexHome: root)
+        let now = started.addingTimeInterval(60)
+        #expect(reader.loadSnapshot(now: now, includeRecent: false).recentSessions.isEmpty)
+
+        let snapshot = reader.loadSnapshot(now: now, includeRecent: true)
+        #expect(snapshot.recentSessions.map(\.id) == ["chat-7", "chat-5", "chat-4", "chat-3", "chat-2", "chat-1"])
+        #expect(snapshot.recentSessions.first?.lastCompletedAt == started.addingTimeInterval(37))
+    }
+
+    @Test
     func usesDesktopBadgesAndIgnoresOldReceiptsAndHiddenThreads() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("CodexBarBadges-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -492,26 +512,44 @@ struct CodexStateReaderTests {
             ('read', 0, 'Read chat', 'Codex Desktop', '/tmp/workspace', 'read.jsonl', 1782331260000, NULL, 'cli', 'user', NULL),
             ('archived', 1, 'Archived chat', 'Codex Desktop', '/tmp/workspace', 'archive.jsonl', 1782331260000, NULL, 'cli', 'user', NULL),
             ('child', 0, 'Internal agent', 'Codex Desktop', '/tmp/workspace', 'child.jsonl', 1782331260000, NULL, 'cli', 'subagent', NULL),
-            ('attached', 0, 'Attached thread', 'Codex Desktop', '/tmp/workspace', 'attached.jsonl', 1782331260000, NULL, 'cli', 'user', 'finished');
+            ('attached', 0, 'Attached thread', 'Codex Desktop', '/tmp/workspace', 'attached.jsonl', 1782331260000, NULL, 'cli', 'user', 'finished'),
+            ('indexed', 0, 'Indexed chat', 'Codex Desktop', '/tmp/workspace', 'indexed.jsonl', 1782331260000, NULL, 'cli', 'user', NULL);
         INSERT INTO thread_read_receipts VALUES ('finished', 'turn-1'), ('read', 'old-turn');
         """
         try #require(sqlite3_exec(coreDB, catalog, nil, nil, nil) == SQLITE_OK)
 
+        var historyDB: OpaquePointer?
+        defer { sqlite3_close(historyDB) }
+        let historyPath = root.appendingPathComponent("thread_history_1.sqlite").path
+        try #require(sqlite3_open(historyPath, &historyDB) == SQLITE_OK)
+        let completedAt = Int(now.timeIntervalSince1970) - 5
+        let history = """
+        CREATE TABLE thread_turns (thread_id TEXT, status TEXT, completed_at INTEGER);
+        INSERT INTO thread_turns VALUES ('indexed', 'completed', \(completedAt)),
+            ('indexed', 'completed', \(completedAt - 3600)), ('read', 'interrupted', \(completedAt + 1)),
+            ('finished', 'completed', \(completedAt + 1)), ('archived', 'completed', \(completedAt + 1)),
+            ('child', 'completed', \(completedAt + 1)), ('attached', 'completed', \(completedAt + 1));
+        """
+        try #require(sqlite3_exec(historyDB, history, nil, nil, nil) == SQLITE_OK)
+
         let reader = CodexStateReader(codexHome: root)
-        let snapshot = reader.loadSnapshot(now: now)
+        let snapshot = reader.loadSnapshot(now: now, includeRecent: true)
         let visible = snapshot.sessions.filter(\.isVisibleInSessionMenu)
         #expect(visible.map(\.id) == ["finished"])
         #expect(visible.first?.project?.name == "Assigned project")
         #expect(visible.first?.chatTitle == "Finished chat")
         #expect(visible.first?.client == .app)
         #expect(visible.first?.isUnread == true)
+        #expect(snapshot.recentSessions.map(\.id) == ["indexed", "read"])
+        #expect(snapshot.recentSessions.first?.lastCompletedAt == Date(timeIntervalSince1970: Double(completedAt)))
 
         let clear = """
         UPDATE settings SET value = '{"version":1,"unreadByIdentity":{"account":{"local:host":[]}}}';
         """
         try #require(sqlite3_exec(desktopDB, clear, nil, nil, nil) == SQLITE_OK)
-        let updated = reader.loadSnapshot(now: now.addingTimeInterval(1))
+        let updated = reader.loadSnapshot(now: now.addingTimeInterval(1), includeRecent: true)
         #expect(updated.sessions.filter(\.isVisibleInSessionMenu).isEmpty)
+        #expect(updated.recentSessions.map(\.id) == ["finished", "indexed", "read"])
     }
 
     @Test
