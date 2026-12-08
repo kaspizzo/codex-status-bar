@@ -33,9 +33,9 @@ enum StatusIconAnimationMode: String, CaseIterable {
     var frameInterval: TimeInterval {
         switch self {
         case .orbit, .pulsingOrbit:
-            return 0.12
-        case .pulse:
             return 0.24
+        case .pulse:
+            return 0.32
         }
     }
 }
@@ -53,9 +53,8 @@ final class StatusIconRenderer {
     private let codexGlyphMask: NSImage?
     private let codexGlyphWhite: NSImage?
     private let frameScales: [CGFloat] = [0.9, 0.96, 1.0, 0.96]
-    private let orbitFrameCount = 24
-    private let pulsingOrbitFrameCount = 32
-    private let pulsingOrbitPulseFrameStride = 2
+    private let orbitFrameCount = 12
+    private let pulsingOrbitFrameCount = 16
     private var cache: [RenderKey: NSImage] = [:]
 
     init() {
@@ -73,14 +72,13 @@ final class StatusIconRenderer {
         active: Bool,
         frame: Int,
         colorMode: StatusIconColorMode,
-        animationMode: StatusIconAnimationMode,
-        appearance _: NSAppearance
+        animationMode: StatusIconAnimationMode
     ) -> NSImage {
         let key = RenderKey(
             active: active,
             frame: active ? normalizedFrame(frame, animationMode: animationMode) : 0,
             colorMode: colorMode,
-            animationMode: animationMode
+            animationMode: active ? animationMode : .pulse
         )
 
         if let image = cache[key] {
@@ -103,7 +101,7 @@ final class StatusIconRenderer {
                 image = renderedOrbitIcon(
                     frame: key.frame,
                     frameCount: pulsingOrbitFrameCount,
-                    scale: frameScales[(key.frame / pulsingOrbitPulseFrameStride) % frameScales.count],
+                    scale: frameScales[key.frame % frameScales.count],
                     colorMode: colorMode
                 )
             }
@@ -154,40 +152,17 @@ final class StatusIconRenderer {
     }
 
     private func renderedImage(source: (image: NSImage?, isTemplate: Bool), scale: CGFloat) -> NSImage {
-        let canvasWidth: CGFloat = 18
-        let canvasHeight: CGFloat = 18
-        let iconSize: CGFloat = 20
-        let drawSize = iconSize * min(1.0, max(0.2, scale))
-        let target = NSRect(
-            x: (canvasWidth - drawSize) / 2,
-            y: (canvasHeight - drawSize) / 2,
-            width: drawSize,
-            height: drawSize
-        )
-        let image = NSImage(size: NSSize(width: canvasWidth, height: canvasHeight), flipped: false) { _ in
+        rasterizedIcon(isTemplate: source.isTemplate, scale: scale) { target in
             guard let codexImage = source.image else {
                 return Self.drawGlyph(in: target)
             }
 
             codexImage.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1.0)
-            return true
         }
-        image.isTemplate = source.isTemplate
-        return image
     }
 
     private func renderedSplitIcon(shell: NSImage, glyph: NSImage?, isTemplate: Bool, scale: CGFloat) -> NSImage {
-        let canvasWidth: CGFloat = 18
-        let canvasHeight: CGFloat = 18
-        let iconSize: CGFloat = 20
-        let drawSize = iconSize * min(1.0, max(0.2, scale))
-        let target = NSRect(
-            x: (canvasWidth - drawSize) / 2,
-            y: (canvasHeight - drawSize) / 2,
-            width: drawSize,
-            height: drawSize
-        )
-        let image = NSImage(size: NSSize(width: canvasWidth, height: canvasHeight), flipped: false) { _ in
+        rasterizedIcon(isTemplate: isTemplate, scale: scale) { target in
             shell.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1.0)
             glyph?.draw(
                 in: target,
@@ -195,7 +170,49 @@ final class StatusIconRenderer {
                 operation: isTemplate ? .destinationOut : .sourceOver,
                 fraction: 1.0
             )
-            return true
+        }
+    }
+
+    private func rasterizedIcon(isTemplate: Bool, scale: CGFloat, draw: @escaping (NSRect) -> Void) -> NSImage {
+        let canvasSize = NSSize(width: 18, height: 18)
+        let drawSize = 20 * min(1.0, max(0.2, scale))
+        let target = NSRect(
+            x: (canvasSize.width - drawSize) / 2,
+            y: (canvasSize.height - drawSize) / 2,
+            width: drawSize,
+            height: drawSize
+        )
+        let image = NSImage(size: canvasSize)
+        for backingScale in [1, 2] {
+            guard let context = CGContext(
+                data: nil,
+                width: Int(canvasSize.width) * backingScale,
+                height: Int(canvasSize.height) * backingScale,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { continue }
+            context.scaleBy(x: CGFloat(backingScale), y: CGFloat(backingScale))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            draw(target)
+            NSGraphicsContext.restoreGraphicsState()
+
+            if let bitmap = context.makeImage() {
+                let representation = NSBitmapImageRep(cgImage: bitmap)
+                representation.size = canvasSize
+                image.addRepresentation(representation)
+            }
+        }
+
+        if image.representations.isEmpty {
+            let fallback = NSImage(size: canvasSize, flipped: false) { _ in
+                draw(target)
+                return true
+            }
+            fallback.isTemplate = isTemplate
+            return fallback
         }
         image.isTemplate = isTemplate
         return image
@@ -219,7 +236,7 @@ final class StatusIconRenderer {
         return NSImage(data: data)
     }
 
-    private static func drawGlyph(in rect: NSRect) -> Bool {
+    private static func drawGlyph(in rect: NSRect) {
         guard let symbol = NSImage(systemSymbolName: "terminal", accessibilityDescription: "Codex") else {
             NSColor.labelColor.setStroke()
             let path = NSBezierPath()
@@ -230,12 +247,11 @@ final class StatusIconRenderer {
             path.move(to: NSPoint(x: rect.midX + 3, y: rect.midY - 4))
             path.line(to: NSPoint(x: rect.maxX - 3, y: rect.midY - 4))
             path.stroke()
-            return true
+            return
         }
 
         symbol.isTemplate = true
         symbol.draw(in: rect.insetBy(dx: 1, dy: 1), from: .zero, operation: .sourceOver, fraction: 1.0)
-        return true
     }
 
     private static func systemIconSVG() -> String {

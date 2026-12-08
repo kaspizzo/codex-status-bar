@@ -22,6 +22,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let statusFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
     private let reader = CodexStateReader(sessionDiscoveryInterval: 2)
     private let renderer = StatusIconRenderer()
     private let statusDotView = StatusDotView(color: StatusDotPalette.unread)
@@ -99,6 +100,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         statusItem.button?.imagePosition = .imageOnly
         statusItem.button?.imageScaling = .scaleNone
         statusItem.button?.contentTintColor = nil
+        statusItem.button?.font = statusFont
+        statusItem.button?.alignment = .left
+        statusItem.button?.cell?.alignment = .left
+        statusItem.button?.cell?.lineBreakMode = .byTruncatingTail
         statusDotView.isHidden = true
         applyRoundedButtonChrome()
 
@@ -344,8 +349,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             active: active,
             frame: animationFrame,
             colorMode: iconColorMode,
-            animationMode: mode,
-            appearance: button.effectiveAppearance
+            animationMode: mode
         )
         if button.image !== image {
             button.image = image
@@ -361,6 +365,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 self?.animationFrame += 1
                 self?.renderIcon(active: true, mode: mode)
             }
+            timer.tolerance = 0.03
             RunLoop.main.add(timer, forMode: .common)
             animationTimer = timer
         } else {
@@ -389,24 +394,22 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             button.attributedTitle = NSAttributedString(string: "")
             statusDotView.isHidden = true
             statusItem.length = 28
-            applyRoundedButtonChrome()
             return
         }
 
-        button.imagePosition = .imageLeading
-        button.alignment = .left
-        button.cell?.alignment = .left
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        button.font = font
-        button.cell?.lineBreakMode = .byTruncatingTail
+        if button.imagePosition != .imageLeading {
+            button.imagePosition = .imageLeading
+        }
 
         let buttonTitle = Self.buttonTitle(title, statusDot: statusDot)
         button.title = buttonTitle
         let imageWidth = button.image?.size.width ?? 18
-        statusItem.length = max(48, ceil(Self.titleWidth(buttonTitle, font: font) + imageWidth + 16))
+        let length = max(48, ceil(Self.titleWidth(buttonTitle, font: statusFont) + imageWidth + 16))
+        if statusItem.length != length {
+            statusItem.length = length
+        }
         button.layoutSubtreeIfNeeded()
-        updateStatusDot(statusDot, in: button, font: font)
-        applyRoundedButtonChrome()
+        updateStatusDot(statusDot, in: button, font: statusFont)
     }
 
     private func updateStatusDot(_ statusDot: CodexBarStatusDot?, in button: NSStatusBarButton, font: NSFont) {
