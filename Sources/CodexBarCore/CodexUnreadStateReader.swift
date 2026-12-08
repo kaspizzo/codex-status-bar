@@ -31,9 +31,8 @@ public struct CodexUnreadState: Equatable, Sendable {
 public final class CodexUnreadStateReader {
     struct DesktopState {
         let unread: CodexUnreadState
+        let usesExactUnreadIDs: Bool
         let projectsByThreadID: [String: CodexProject]
-
-        static let empty = DesktopState(unread: .empty, projectsByThreadID: [:])
     }
 
     private struct FileVersion: Equatable {
@@ -44,12 +43,14 @@ public final class CodexUnreadStateReader {
 
     private let codexHome: URL
     private let fileManager: FileManager
-    private var desktopCache: (FileVersion, DesktopState)?
+    private let sqlite: CodexDesktopSQLiteReader
+    private var desktopCache: (version: FileVersion?, settings: [String: String]?, state: DesktopState)?
     private var titleCache: (FileVersion, [String: String])?
 
     public init(codexHome: URL, fileManager: FileManager = .default) {
         self.codexHome = codexHome
         self.fileManager = fileManager
+        self.sqlite = CodexDesktopSQLiteReader(codexHome: codexHome)
     }
 
     public func load() -> CodexUnreadState {
@@ -58,16 +59,20 @@ public final class CodexUnreadStateReader {
 
     func desktopState() -> DesktopState {
         let stateFile = codexHome.appendingPathComponent(".codex-global-state.json")
-        guard let version = version(of: stateFile) else {
-            desktopCache = nil
-            return .empty
+        let version = version(of: stateFile)
+        let settings = sqlite.settings() ?? desktopCache?.settings
+        if let cache = desktopCache, cache.version == version, cache.settings == settings {
+            return cache.state
         }
-        if let (cachedVersion, state) = desktopCache, cachedVersion == version {
-            return state
+
+        var root: [String: Any] = [:]
+        if version != nil, let data = try? Data(contentsOf: stateFile) {
+            root = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         }
-        guard let data = try? Data(contentsOf: stateFile),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return .empty
+
+        func setting(_ key: String) -> Any? {
+            guard let raw = settings?[key] else { return root[key] }
+            return try? JSONSerialization.jsonObject(with: Data(raw.utf8))
         }
 
         let persistedState = root["electron-persisted-atom-state"] as? [String: Any]
@@ -77,10 +82,16 @@ public final class CodexUnreadStateReader {
             guard let threadIDs = value as? [String] else { continue }
             threadIDsByHost[hostID] = Set(threadIDs.filter { !$0.isEmpty })
         }
-        let readState = root["electron-thread-read-state-v1"] as? [String: Any]
-        if let unreadByIdentity = readState?["unreadByIdentity"] as? [String: [String: [String]]] {
+        let key = "electron-thread-read-state-v1"
+        let readState = (settings == nil ? root[key] : settings?[key].flatMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8))
+        }) as? [String: Any]
+        let usesExactUnreadIDs = settings != nil || readState != nil
+        if usesExactUnreadIDs {
             threadIDsByHost.removeAll()
-            for hosts in unreadByIdentity.values {
+            // Desktop keeps a separate list for each sign-in identity.
+            if let identities = readState?["unreadByIdentity"] as? [String: [String: [String]]],
+               identities.count == 1, let hosts = identities.values.first {
                 for (host, ids) in hosts {
                     let hostID = host.hasPrefix("local:") ? "local" : host
                     threadIDsByHost[hostID, default: []].formUnion(ids.filter { !$0.isEmpty })
@@ -88,8 +99,8 @@ public final class CodexUnreadStateReader {
             }
         }
 
-        let projects = root["local-projects"] as? [String: [String: Any]] ?? [:]
-        let assignments = root["thread-project-assignments"] as? [String: [String: Any]] ?? [:]
+        let projects = setting("local-projects") as? [String: [String: Any]] ?? [:]
+        let assignments = setting("thread-project-assignments") as? [String: [String: Any]] ?? [:]
         var projectsByThreadID: [String: CodexProject] = [:]
         for (threadID, assignment) in assignments {
             guard assignment["projectKind"] as? String == "local",
@@ -100,9 +111,10 @@ public final class CodexUnreadStateReader {
 
         let state = DesktopState(
             unread: CodexUnreadState(threadIDsByHost: threadIDsByHost),
+            usesExactUnreadIDs: usesExactUnreadIDs,
             projectsByThreadID: projectsByThreadID
         )
-        desktopCache = (version, state)
+        desktopCache = (version, settings, state)
         return state
     }
 

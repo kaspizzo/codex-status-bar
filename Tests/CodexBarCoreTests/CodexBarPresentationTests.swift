@@ -127,7 +127,7 @@ struct CodexBarPresentationTests {
     }
 
     @Test
-    func approvalStatusTakesPriorityOverMultipleAgentCount() {
+    func mixedStatusShowsRunningAgentsAlongsideApproval() {
         let now = date("2026-06-24T20:02:00.000Z")
         let snapshot = CodexSnapshot(
             activeAgents: [
@@ -141,9 +141,28 @@ struct CodexBarPresentationTests {
 
         let state = CodexBarPresentation.displayState(snapshot: snapshot, now: now)
 
-        #expect(state.title == "Awaiting approval 2m 0s")
+        #expect(state.title == "1 running · 1 needs approval 1m 0s")
         #expect(state.animatesIcon == true)
         #expect(state.statusDot == .approval)
+    }
+
+    @Test
+    func mixedStatusShowsRunningFinishedAndInputWithoutCountingTheSameChatTwice() {
+        let now = date("2026-06-24T20:02:00.000Z")
+        let active = (1...3).map {
+            activeAgent(id: "runner-\($0)", label: "Editing", startedAt: now, lastEventAt: now)
+        } + [activeAgent(id: "input", label: "Waiting for input", startedAt: now, lastEventAt: now)]
+        let sessions = [
+            session(id: "done", title: "Done", client: .app, activeStartedAt: nil, isUnread: true, didCompleteLastTask: true),
+            session(id: "input", title: "Input", client: .app, activeStartedAt: now, statusLabel: "Waiting for input", isUnread: true),
+            session(id: "read", title: "Read", client: .app, activeStartedAt: nil, isUnread: false, didCompleteLastTask: true),
+        ]
+        let snapshot = CodexSnapshot(activeAgents: active, sessions: sessions, usage: nil, generatedAt: now, lastError: nil)
+
+        let state = CodexBarPresentation.displayState(snapshot: snapshot, options: .init(showTimer: false), now: now)
+        #expect(state.title == "3 running · 1 finished · 1 needs input")
+        #expect(state.animatesIcon == true)
+        #expect(state.statusDot == .unread)
     }
 
     @Test
@@ -458,7 +477,8 @@ struct CodexBarPresentationTests {
         statusLabel: String? = nil,
         isUnread: Bool,
         chatTitle: String? = nil,
-        project: CodexProject? = nil
+        project: CodexProject? = nil,
+        didCompleteLastTask: Bool = false
     ) -> CodexSession {
         CodexSession(
             id: id,
@@ -472,7 +492,8 @@ struct CodexBarPresentationTests {
             statusLabel: statusLabel,
             isUnread: isUnread,
             chatTitle: chatTitle,
-            project: project
+            project: project,
+            didCompleteLastTask: didCompleteLastTask
         )
     }
 

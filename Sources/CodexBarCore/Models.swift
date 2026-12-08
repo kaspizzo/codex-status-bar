@@ -94,6 +94,7 @@ public struct CodexSession: Equatable, Sendable {
     public let title: String
     public let chatTitle: String?
     public let project: CodexProject?
+    public let isSubagent: Bool
     public let rolloutPath: String
     public let cwd: String
     public let client: CodexSessionClient?
@@ -102,6 +103,7 @@ public struct CodexSession: Equatable, Sendable {
     public let lastEventAt: Date?
     public let statusLabel: String?
     public let isUnread: Bool
+    public let didCompleteLastTask: Bool
 
     public init(
         id: String,
@@ -115,12 +117,15 @@ public struct CodexSession: Equatable, Sendable {
         statusLabel: String?,
         isUnread: Bool = false,
         chatTitle: String? = nil,
-        project: CodexProject? = nil
+        project: CodexProject? = nil,
+        isSubagent: Bool = false,
+        didCompleteLastTask: Bool = false
     ) {
         self.id = id
         self.title = title
         self.chatTitle = chatTitle
         self.project = project
+        self.isSubagent = isSubagent
         self.rolloutPath = rolloutPath
         self.cwd = cwd
         self.client = client
@@ -129,6 +134,7 @@ public struct CodexSession: Equatable, Sendable {
         self.lastEventAt = lastEventAt
         self.statusLabel = statusLabel
         self.isUnread = isUnread
+        self.didCompleteLastTask = didCompleteLastTask
     }
 
     public var isActive: Bool {
@@ -136,7 +142,7 @@ public struct CodexSession: Equatable, Sendable {
     }
 
     public var isVisibleInSessionMenu: Bool {
-        isActive || isUnread || isWaitingForInput
+        !isSubagent && (isActive || isUnread || isWaitingForInput)
     }
 
     public var isWaitingForInput: Bool {
@@ -155,6 +161,7 @@ public struct ParsedRollout: Equatable, Sendable {
     public let relatedSessionIDs: Set<String>
     public let forkedFromID: String?
     public let hasOpenTask: Bool
+    public let didCompleteLastTask: Bool
 
     public init(
         path: String,
@@ -166,7 +173,8 @@ public struct ParsedRollout: Equatable, Sendable {
         metadata: SessionMetadata? = nil,
         relatedSessionIDs: Set<String> = [],
         forkedFromID: String? = nil,
-        hasOpenTask: Bool? = nil
+        hasOpenTask: Bool? = nil,
+        didCompleteLastTask: Bool = false
     ) {
         self.path = path
         self.latestEventAt = latestEventAt
@@ -177,6 +185,7 @@ public struct ParsedRollout: Equatable, Sendable {
         self.metadata = metadata
         self.relatedSessionIDs = relatedSessionIDs
         self.forkedFromID = forkedFromID
+        self.didCompleteLastTask = didCompleteLastTask
         self.hasOpenTask = hasOpenTask ?? Self.inferHasOpenTask(
             started: latestTaskStartedAt,
             completed: latestTaskCompletedAt

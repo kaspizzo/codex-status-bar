@@ -12,6 +12,7 @@ No window or dock icon. No network calls.
 - **Running a tool** - compact labels such as `Editing`, `Reading`, `Running command`, or `Web search`.
 - **Waiting for input or approval** - paused status when Codex needs a reply or permission.
 - **Multiple agents** - compact counts such as `2 agents running 4m 12s` or `2 waiting 1m 0s`, timed from the newest active agent.
+- **Mixed activity** - separate counts for running, finished and unread, and waiting for input or approval.
 - **Unread sessions** - a blue-dot status for unread finished Codex sessions, and local usage indicators.
 - **Idle / done** - local usage indicators.
 
@@ -84,7 +85,7 @@ If the app was removed before Start at login was turned off, remove the stale it
 
 ## How It Works
 
-Codex Status Bar resolves `CODEX_HOME` and falls back to `~/.codex`. It checks known sessions and read receipts once a second and looks for new session logs every two seconds. It reads new records as session logs grow and caches the desktop state and chat title index between changes.
+Codex Status Bar resolves `CODEX_HOME` and falls back to `~/.codex`. It checks known sessions and Codex Desktop's saved unread list once a second and looks for new session logs every two seconds. Finished chats appear when Desktop marks them unread and local metadata is available. The list excludes archived chats and internal agent sessions.
 
 Those Codex files are implementation details, not a stable public API. If Codex changes its local file format, Codex Status Bar may need an update.
 

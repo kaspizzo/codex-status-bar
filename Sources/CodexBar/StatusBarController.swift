@@ -1042,13 +1042,13 @@ private final class SessionMenuItemView: NSView {
     }
 
     private func leadingIndicator(for session: CodexSession) -> LeadingIndicator {
+        if session.isUnread {
+            return .unread
+        }
+
         if let statusLabel = session.statusLabel,
            CodexBarPresentation.isApprovalLabel(statusLabel) {
             return .approval
-        }
-
-        if session.isUnread {
-            return .unread
         }
 
         if session.isWaitingForInput {

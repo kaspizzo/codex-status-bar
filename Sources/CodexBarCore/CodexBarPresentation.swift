@@ -77,36 +77,63 @@ public enum CodexBarPresentation {
         now: Date
     ) -> CodexBarDisplayState {
         let activeAgents = snapshot.activeAgents
+        let unreadSessions = snapshot.sessions.filter { $0.isUnread && $0.isVisibleInSessionMenu }
+        let unreadDot: CodexBarStatusDot? = unreadSessions.isEmpty ? nil : .unread
+        let inactiveUnread = unreadSessions.filter { !$0.isActive && !$0.isWaitingForInput }
+        let finishedCount = inactiveUnread.filter(\.didCompleteLastTask).count
+        let otherUnreadCount = inactiveUnread.count - finishedCount
+        let runningCount = activeAgents.filter(shouldAnimateActiveAgent).count
+        let inputCount = activeAgents.filter { isUserInputLabel($0.label) }.count
+        let approvalCount = activeAgents.filter { isApprovalLabel($0.label) }.count
+        let parts = [
+            (runningCount, "running"),
+            (finishedCount, "finished"),
+            (inputCount, inputCount == 1 ? "needs input" : "need input"),
+            (approvalCount, approvalCount == 1 ? "needs approval" : "need approval"),
+            (otherUnreadCount, "unread"),
+        ].compactMap { count, label in count > 0 ? "\(count) \(label)" : nil }
+
+        if parts.count > 1 {
+            let summary = parts.joined(separator: " · ")
+            let title = activeAgents.map(\.startedAt).max().map {
+                activeTitle(summary, since: $0, now: now, showTimer: options.showTimer)
+            } ?? summary
+            return CodexBarDisplayState(
+                title: title,
+                animatesIcon: runningCount > 0,
+                statusDot: unreadDot ?? (approvalCount > 0 ? .approval : nil)
+            )
+        }
 
         if let approvalAgent = approvalPriorityAgent(from: activeAgents) {
             return CodexBarDisplayState(
                 title: activeTitle("Awaiting approval", since: approvalAgent.startedAt, now: now, showTimer: options.showTimer),
-                animatesIcon: activeAgents.contains { shouldAnimateActiveAgent($0) },
-                statusDot: .approval
+                animatesIcon: runningCount > 0,
+                statusDot: unreadDot ?? .approval
             )
         }
 
         if activeAgents.count == 1, let agent = activeAgents.first {
             return CodexBarDisplayState(
                 title: activeTitle(shortStatusLabel(agent.label), since: agent.startedAt, now: now, showTimer: options.showTimer),
-                animatesIcon: shouldAnimateActiveAgent(agent)
+                animatesIcon: runningCount > 0,
+                statusDot: unreadDot
             )
         }
 
         if activeAgents.count > 1 {
             let youngestStart = activeAgents.map(\.startedAt).max() ?? now
-            let anyAgentWorking = activeAgents.contains { shouldAnimateActiveAgent($0) }
+            let anyAgentWorking = runningCount > 0
             let status = anyAgentWorking ? "\(activeAgents.count) agents running" : "\(activeAgents.count) waiting"
             return CodexBarDisplayState(
                 title: activeTitle(status, since: youngestStart, now: now, showTimer: options.showTimer),
-                animatesIcon: anyAgentWorking
+                animatesIcon: anyAgentWorking,
+                statusDot: unreadDot
             )
         }
 
         let usage = compactMenuBarUsage(snapshot.usage, options: options)
-        let unreadCount = snapshot.sessions.filter(\.isUnread).count
-        if unreadCount > 0 {
-            let unread = "\(unreadCount) unread"
+        if let unread = parts.first {
             let title = usage.isEmpty ? unread : "\(unread) \(usage)"
             return CodexBarDisplayState(title: title, animatesIcon: false, statusDot: .unread)
         }

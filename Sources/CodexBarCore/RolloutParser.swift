@@ -29,6 +29,7 @@ public final class RolloutParser {
         var importedSessionIDs: Set<String> = []
         var forkedFromID: String?
         var hasOpenTask = false
+        var didCompleteLastTask = false
 
         func parsed(path: String) -> ParsedRollout {
             return ParsedRollout(
@@ -41,7 +42,8 @@ public final class RolloutParser {
                 metadata: metadata,
                 relatedSessionIDs: forkedFromID == nil ? importedSessionIDs : [],
                 forkedFromID: forkedFromID,
-                hasOpenTask: hasOpenTask
+                hasOpenTask: hasOpenTask,
+                didCompleteLastTask: didCompleteLastTask
             )
         }
     }
@@ -89,16 +91,19 @@ public final class RolloutParser {
             case "task_started":
                 state.latestTaskStartedAt = Self.lifecycleDate(payload["started_at"], fallback: timestamp)
                 state.hasOpenTask = true
+                state.didCompleteLastTask = false
                 state.latestStatusLabel = "Thinking..."
                 state.latestToolLabel = nil
             case "task_complete":
                 state.latestTaskCompletedAt = Self.lifecycleDate(payload["completed_at"], fallback: timestamp)
                 state.hasOpenTask = false
+                state.didCompleteLastTask = true
                 state.latestStatusLabel = nil
                 state.latestToolLabel = nil
             case "turn_aborted":
                 state.latestTaskCompletedAt = Self.lifecycleDate(payload["completed_at"], fallback: timestamp)
                 state.hasOpenTask = false
+                state.didCompleteLastTask = false
                 state.latestStatusLabel = nil
                 state.latestToolLabel = nil
             case "token_count":
@@ -230,12 +235,14 @@ public final class RolloutParser {
     private func parseSessionMetadata(from payload: [String: Any], rootTimestamp: Date?) -> SessionMetadata {
         let timestamp = DateParsing.parseISO8601(payload["timestamp"] as? String) ?? rootTimestamp
         let id = (payload["id"] as? String)?.nilIfEmpty ?? (payload["session_id"] as? String)?.nilIfEmpty
+        let source = payload["source"] as? String
+            ?? ((payload["source"] as? [String: Any])?["subagent"] != nil ? "subagent" : nil)
 
         return SessionMetadata(
             id: id,
             cwd: payload["cwd"] as? String ?? "",
             originator: payload["originator"] as? String,
-            source: payload["source"] as? String,
+            source: source,
             threadSource: payload["thread_source"] as? String,
             forkedFromID: payload["forked_from_id"] as? String,
             createdAt: timestamp

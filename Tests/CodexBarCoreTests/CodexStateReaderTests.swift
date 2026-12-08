@@ -454,34 +454,48 @@ struct CodexStateReaderTests {
     }
 
     @Test
-    func sqliteReadReceiptsSupplyFinishedChatsWithoutRolloutsAndClearReadChats() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CodexBarReceipts-\(UUID().uuidString)")
+    func usesDesktopBadgesAndIgnoresOldReceiptsAndHiddenThreads() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CodexBarBadges-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let now = date("2026-06-24T20:01:00.000Z")
         try writeSession(in: root, id: "read", folderName: "workspace", timestamp: now, completed: true)
-        let state = """
+        let mirror = """
         {"local-projects":{"project":{"name":"Assigned project"}},
          "thread-project-assignments":{"finished":{"projectKind":"local","projectId":"project"}},
          "electron-thread-read-state-v1":{"version":1,"unreadByIdentity":{"account":{"local:host":["read"]}}}}
         """
-        try state.write(to: root.appendingPathComponent(".codex-global-state.json"), atomically: true, encoding: .utf8)
+        try mirror.write(to: root.appendingPathComponent(".codex-global-state.json"), atomically: true, encoding: .utf8)
 
-        var db: OpaquePointer?
-        defer { sqlite3_close(db) }
-        let path = root.appendingPathComponent("state_5.sqlite").path
-        try #require(sqlite3_open(path, &db) == SQLITE_OK)
-        let sql = """
+        var desktopDB: OpaquePointer?
+        defer { sqlite3_close(desktopDB) }
+        let desktopPath = root.appendingPathComponent(".codex-global-state.sqlite").path
+        try #require(sqlite3_open(desktopPath, &desktopDB) == SQLITE_OK)
+        let settings = """
+        CREATE TABLE settings (scope TEXT, key TEXT, value TEXT);
+        INSERT INTO settings VALUES ('global', 'electron-thread-read-state-v1',
+            '{"version":1,"unreadByIdentity":{"account":{"local:host":["finished","archived","child","attached"]}}}');
+        """
+        try #require(sqlite3_exec(desktopDB, settings, nil, nil, nil) == SQLITE_OK)
+
+        var coreDB: OpaquePointer?
+        defer { sqlite3_close(coreDB) }
+        let corePath = root.appendingPathComponent("state_5.sqlite").path
+        try #require(sqlite3_open(corePath, &coreDB) == SQLITE_OK)
+        let catalog = """
         CREATE TABLE threads (id TEXT, archived INTEGER, name TEXT, originator TEXT, cwd TEXT,
-                              rollout_path TEXT, recency_at_ms INTEGER, project_id TEXT);
+                              rollout_path TEXT, recency_at_ms INTEGER, project_id TEXT, source TEXT,
+                              thread_source TEXT, attached_thread_parent_id TEXT);
         CREATE TABLE thread_read_receipts (thread_id TEXT, first_unread_turn TEXT);
         CREATE TABLE projects (id TEXT, name TEXT);
         INSERT INTO threads VALUES
-            ('finished', 0, 'Finished chat', 'codex_work_desktop', '/tmp/workspace', 'missing.jsonl', 1782331260000, NULL),
-            ('read', 0, 'Read chat', 'Codex Desktop', '/tmp/workspace', 'read.jsonl', 1782331260000, NULL),
-            ('archived', 1, 'Archived chat', 'Codex Desktop', '/tmp/workspace', 'archived.jsonl', 1782331260000, NULL);
-        INSERT INTO thread_read_receipts VALUES ('finished', 'turn-1'), ('read', NULL), ('archived', 'turn-2');
+            ('finished', 0, 'Finished chat', 'codex_work_desktop', '/tmp/workspace', 'missing.jsonl', 1782331260000, NULL, 'cli', 'user', NULL),
+            ('read', 0, 'Read chat', 'Codex Desktop', '/tmp/workspace', 'read.jsonl', 1782331260000, NULL, 'cli', 'user', NULL),
+            ('archived', 1, 'Archived chat', 'Codex Desktop', '/tmp/workspace', 'archive.jsonl', 1782331260000, NULL, 'cli', 'user', NULL),
+            ('child', 0, 'Internal agent', 'Codex Desktop', '/tmp/workspace', 'child.jsonl', 1782331260000, NULL, 'cli', 'subagent', NULL),
+            ('attached', 0, 'Attached thread', 'Codex Desktop', '/tmp/workspace', 'attached.jsonl', 1782331260000, NULL, 'cli', 'user', 'finished');
+        INSERT INTO thread_read_receipts VALUES ('finished', 'turn-1'), ('read', 'old-turn');
         """
-        try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        try #require(sqlite3_exec(coreDB, catalog, nil, nil, nil) == SQLITE_OK)
 
         let reader = CodexStateReader(codexHome: root)
         let snapshot = reader.loadSnapshot(now: now)
@@ -492,9 +506,29 @@ struct CodexStateReaderTests {
         #expect(visible.first?.client == .app)
         #expect(visible.first?.isUnread == true)
 
-        try #require(sqlite3_exec(db, "UPDATE thread_read_receipts SET first_unread_turn = NULL", nil, nil, nil) == SQLITE_OK)
+        let clear = """
+        UPDATE settings SET value = '{"version":1,"unreadByIdentity":{"account":{"local:host":[]}}}';
+        """
+        try #require(sqlite3_exec(desktopDB, clear, nil, nil, nil) == SQLITE_OK)
         let updated = reader.loadSnapshot(now: now.addingTimeInterval(1))
         #expect(updated.sessions.filter(\.isVisibleInSessionMenu).isEmpty)
+    }
+
+    @Test
+    func staleInputRequestsDoNotKeepReadChatsInTheMenu() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CodexBarWaiting-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let started = date("2026-06-24T20:00:00.000Z")
+        try writeSession(in: root, id: "waiting", folderName: "workspace", timestamp: started,
+                         toolName: "request_user_input", completed: false)
+        let reader = CodexStateReader(codexHome: root)
+        let fresh = reader.loadSnapshot(now: started.addingTimeInterval(60))
+        #expect(fresh.sessions.first?.isWaitingForInput == true)
+        #expect(fresh.sessions.first?.isVisibleInSessionMenu == true)
+
+        let stale = reader.loadSnapshot(now: started.addingTimeInterval(24 * 60 * 60))
+        #expect(stale.sessions.first?.isWaitingForInput == false)
+        #expect(stale.sessions.first?.isVisibleInSessionMenu == false)
     }
 
     @Test

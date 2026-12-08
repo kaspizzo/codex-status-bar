@@ -41,7 +41,7 @@ public final class CodexStateReader {
     private let parser: RolloutParser
     private let fileManager: FileManager
     private let desktopReader: CodexUnreadStateReader
-    private let receiptReader: CodexReadReceiptReader
+    private let sqlite: CodexDesktopSQLiteReader
     private let sessionDiscoveryInterval: TimeInterval
     private var cache: [String: CachedRollout] = [:]
     private var activeRollouts: [String: ActiveRollout] = [:]
@@ -63,7 +63,7 @@ public final class CodexStateReader {
         self.parser = parser
         self.fileManager = fileManager
         self.desktopReader = CodexUnreadStateReader(codexHome: resolvedHome, fileManager: fileManager)
-        self.receiptReader = CodexReadReceiptReader(codexHome: resolvedHome)
+        self.sqlite = CodexDesktopSQLiteReader(codexHome: resolvedHome)
         self.sessionDiscoveryInterval = sessionDiscoveryInterval
     }
 
@@ -84,16 +84,16 @@ public final class CodexStateReader {
 
     public func loadSnapshot(now: Date = Date()) -> CodexSnapshot {
         let desktop = desktopReader.desktopState()
-        let receipts = receiptReader.load(projects: desktop.projectsByThreadID)
-        let unreadIDs = desktop.unread.allThreadIDs()
-            .subtracting(receipts.readThreadIDs)
-            .union(receipts.unreadSessions.keys)
+        let savedIDs = desktop.unread.allThreadIDs()
+        let indexedUnread = sqlite.unreadChats(ids: savedIDs, projects: desktop.projectsByThreadID)
+        let unreadIDs = savedIDs.subtracting(indexedUnread.hiddenIDs)
         return buildSnapshot(
             from: threadRecords(unreadThreadIDs: unreadIDs, now: now),
             projects: desktop.projectsByThreadID,
             chatTitles: desktopReader.chatTitles(),
             unreadIDs: unreadIDs,
-            receipts: receipts,
+            usesExactUnreadIDs: desktop.usesExactUnreadIDs,
+            indexedUnread: indexedUnread.sessions,
             now: now,
             lastError: nil
         )
@@ -104,7 +104,8 @@ public final class CodexStateReader {
         projects: [String: CodexProject],
         chatTitles: [String: String],
         unreadIDs: Set<String>,
-        receipts: CodexReadReceipts,
+        usesExactUnreadIDs: Bool,
+        indexedUnread: [String: CodexSession],
         now: Date,
         lastError: String?
     ) -> CodexSnapshot {
@@ -119,9 +120,10 @@ public final class CodexStateReader {
 
             let activeAgent = parsed.activeAgent(thread: thread, now: now, staleAfter: staleAfter)
 
-            let indexedSession = receipts.unreadSessions[thread.id] ?? receipts.unreadSessions[record.id]
-            let unread = !receipts.readThreadIDs.contains(thread.id)
-                && (unreadIDs.contains(thread.id) || !parsed.relatedSessionIDs.isDisjoint(with: unreadIDs))
+            let indexedSession = indexedUnread[thread.id]
+            let isSubagent = parsed.metadata?.threadSource == "subagent" || parsed.metadata?.source == "subagent"
+            let unread = !isSubagent && (unreadIDs.contains(thread.id)
+                || !usesExactUnreadIDs && !parsed.relatedSessionIDs.isDisjoint(with: unreadIDs))
             let session = CodexSession(
                 id: thread.id,
                 title: thread.title,
@@ -131,10 +133,12 @@ public final class CodexStateReader {
                 updatedAt: thread.updatedAt,
                 activeStartedAt: activeAgent?.startedAt,
                 lastEventAt: parsed.latestEventAt,
-                statusLabel: activeAgent?.label ?? parsed.latestStatusLabel,
+                statusLabel: activeAgent?.label,
                 isUnread: unread,
                 chatTitle: indexedSession?.chatTitle ?? chatTitles[thread.id] ?? chatTitles[record.id],
-                project: projects[thread.id] ?? projects[record.id] ?? indexedSession?.project
+                project: projects[thread.id] ?? projects[record.id] ?? indexedSession?.project,
+                isSubagent: isSubagent,
+                didCompleteLastTask: parsed.didCompleteLastTask
             )
             candidates.append(SnapshotCandidate(parsed: parsed, activeAgent: activeAgent, session: session))
 
@@ -144,7 +148,7 @@ public final class CodexStateReader {
             }
         }
 
-        let visibleCandidates = collapseImportedAliases(candidates)
+        let visibleCandidates = usesExactUnreadIDs ? deduplicateCandidates(candidates) : collapseImportedAliases(candidates)
         let visiblePaths = Set(visibleCandidates.map(\.session.rolloutPath))
         for path in observedPaths where !visiblePaths.contains(path) {
             activeRollouts[path] = nil
@@ -177,9 +181,11 @@ public final class CodexStateReader {
 
         let representedIDs = candidates.reduce(into: Set(sessions.map(\.id))) { ids, candidate in
             ids.insert(candidate.session.id)
-            ids.formUnion(candidate.parsed.relatedSessionIDs)
+            if !usesExactUnreadIDs {
+                ids.formUnion(candidate.parsed.relatedSessionIDs)
+            }
         }
-        sessions.append(contentsOf: receipts.unreadSessions.values.filter { !representedIDs.contains($0.id) })
+        sessions.append(contentsOf: indexedUnread.values.filter { !representedIDs.contains($0.id) })
 
         activeAgents.sort {
             if $0.startedAt == $1.startedAt {
